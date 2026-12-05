@@ -477,8 +477,11 @@
     index = playlist.indexOf(cur);
     persistPlaylist(); renderPlaylist(); osd('Shuffled');
   });
+  let clearArmed = 0;
   ui.clear.addEventListener('click', () => {
-    if (!playlist.length || !confirm('Clear the playlist?')) return;
+    if (!playlist.length) return;
+    if (Date.now() - clearArmed > 2500) { clearArmed = Date.now(); osd('Click 🗑 again to clear'); return; }
+    clearArmed = 0;
     playlist.forEach((i) => i.isFile && URL.revokeObjectURL(i.src));
     playlist = []; index = -1;
     video.removeAttribute('src'); video.load();
