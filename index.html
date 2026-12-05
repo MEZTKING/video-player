@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NovaPlayer — Video Player</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">▶ NovaPlayer</div>
+    <form id="urlForm" class="url-form">
+      <input id="urlInput" type="url" placeholder="Paste a video URL (mp4, webm, ogg)…" />
+      <button type="submit">Load URL</button>
+    </form>
+    <label class="btn-file">
+      Open files
+      <input id="fileInput" type="file" accept="video/*,audio/*" multiple hidden />
+    </label>
+    <label class="btn-file">
+      Subtitles
+      <input id="subInput" type="file" accept=".vtt,.srt" hidden />
+    </label>
+  </header>
+
+  <main class="layout" id="layout">
+    <section class="player" id="player" tabindex="0">
+      <video id="video" preload="metadata" playsinline></video>
+
+      <div class="drop-hint" id="dropHint">
+        <div>
+          <div class="big">🎬</div>
+          <p>Drag &amp; drop video files here, or use <b>Open files</b></p>
+          <p class="muted">Press <kbd>?</kbd> for keyboard shortcuts</p>
+        </div>
+      </div>
+
+      <div class="spinner" id="spinner"></div>
+      <div class="osd" id="osd"></div>
+      <div class="big-play" id="bigPlay">▶</div>
+
+      <div class="controls" id="controls">
+        <div class="progress" id="progress">
+          <div class="buffered" id="buffered"></div>
+          <div class="played" id="played"></div>
+          <div class="ab-range" id="abRange"></div>
+          <div class="thumb" id="thumb"></div>
+          <div class="preview" id="preview">
+            <canvas id="previewCanvas" width="160" height="90"></canvas>
+            <span id="previewTime">0:00</span>
+          </div>
+        </div>
+
+        <div class="row">
+          <div class="group">
+            <button id="prevBtn" title="Previous (Shift+P)">⏮</button>
+            <button id="playBtn" title="Play/Pause (Space/K)">▶</button>
+            <button id="nextBtn" title="Next (Shift+N)">⏭</button>
+            <button id="backBtn" title="Back 10s (J / ←)">⟲10</button>
+            <button id="fwdBtn" title="Forward 10s (L / →)">10⟳</button>
+            <div class="volume">
+              <button id="muteBtn" title="Mute (M)">🔊</button>
+              <input id="volume" type="range" min="0" max="1" step="0.01" value="1" />
+            </div>
+            <span class="time"><span id="current">0:00</span> / <span id="duration">0:00</span></span>
+          </div>
+
+          <div class="group">
+            <button id="abBtn" title="A-B repeat (B)">A-B</button>
+            <button id="loopBtn" title="Loop (R)">🔁</button>
+            <button id="ccBtn" title="Subtitles (C)">CC</button>
+            <button id="shotBtn" title="Screenshot (S)">📷</button>
+            <div class="menu-wrap">
+              <button id="settingsBtn" title="Settings">⚙</button>
+              <div class="menu" id="settingsMenu">
+                <label>Speed
+                  <select id="speed">
+                    <option value="0.25">0.25×</option>
+                    <option value="0.5">0.5×</option>
+                    <option value="0.75">0.75×</option>
+                    <option value="1" selected>1×</option>
+                    <option value="1.25">1.25×</option>
+                    <option value="1.5">1.5×</option>
+                    <option value="1.75">1.75×</option>
+                    <option value="2">2×</option>
+                    <option value="3">3×</option>
+                  </select>
+                </label>
+                <label>Aspect
+                  <select id="fit">
+                    <option value="contain">Fit</option>
+                    <option value="cover">Fill / Crop</option>
+                    <option value="fill">Stretch</option>
+                  </select>
+                </label>
+                <label>Brightness <input id="brightness" type="range" min="0.2" max="2" step="0.05" value="1" /></label>
+                <label>Contrast <input id="contrast" type="range" min="0.2" max="2" step="0.05" value="1" /></label>
+                <label>Saturation <input id="saturate" type="range" min="0" max="3" step="0.05" value="1" /></label>
+                <label>Volume boost <input id="boost" type="range" min="1" max="4" step="0.1" value="1" /></label>
+                <label class="check"><input id="autoplayNext" type="checkbox" checked /> Autoplay next</label>
+                <label class="check"><input id="mirror" type="checkbox" /> Mirror video</label>
+                <button id="resetFx" class="wide">Reset effects</button>
+              </div>
+            </div>
+            <button id="playlistBtn" title="Toggle playlist">☰</button>
+            <button id="theaterBtn" title="Theater mode (T)">▭</button>
+            <button id="pipBtn" title="Picture-in-Picture (P)">⧉</button>
+            <button id="fsBtn" title="Fullscreen (F)">⛶</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <aside class="playlist" id="playlist">
+      <div class="pl-head">
+        <h2>Playlist</h2>
+        <div>
+          <button id="shuffleBtn" title="Shuffle">🔀</button>
+          <button id="clearBtn" title="Clear playlist">🗑</button>
+        </div>
+      </div>
+      <ol id="plList"></ol>
+      <p class="muted pl-empty" id="plEmpty">No videos yet. Open files, drop them on the player, or paste a URL.</p>
+    </aside>
+  </main>
+
+  <div class="modal" id="helpModal">
+    <div class="modal-box">
+      <h2>Keyboard shortcuts</h2>
+      <table>
+        <tr><td><kbd>Space</kbd> / <kbd>K</kbd></td><td>Play / Pause</td></tr>
+        <tr><td><kbd>←</kbd> / <kbd>→</kbd></td><td>Seek −5s / +5s</td></tr>
+        <tr><td><kbd>J</kbd> / <kbd>L</kbd></td><td>Seek −10s / +10s</td></tr>
+        <tr><td><kbd>↑</kbd> / <kbd>↓</kbd></td><td>Volume up / down</td></tr>
+        <tr><td><kbd>0</kbd>–<kbd>9</kbd></td><td>Jump to 0%–90%</td></tr>
+        <tr><td><kbd>,</kbd> / <kbd>.</kbd></td><td>Frame step (paused)</td></tr>
+        <tr><td><kbd>&lt;</kbd> / <kbd>&gt;</kbd></td><td>Speed down / up</td></tr>
+        <tr><td><kbd>M</kbd></td><td>Mute</td></tr>
+        <tr><td><kbd>F</kbd> / double-click</td><td>Fullscreen</td></tr>
+        <tr><td><kbd>T</kbd></td><td>Theater mode</td></tr>
+        <tr><td><kbd>P</kbd></td><td>Picture-in-Picture</td></tr>
+        <tr><td><kbd>C</kbd></td><td>Toggle subtitles</td></tr>
+        <tr><td><kbd>R</kbd></td><td>Toggle loop</td></tr>
+        <tr><td><kbd>B</kbd></td><td>Set A / B / clear repeat</td></tr>
+        <tr><td><kbd>S</kbd></td><td>Screenshot</td></tr>
+        <tr><td><kbd>Shift</kbd>+<kbd>N</kbd> / <kbd>P</kbd></td><td>Next / previous</td></tr>
+        <tr><td><kbd>?</kbd></td><td>This help</td></tr>
+      </table>
+      <button id="closeHelp" class="wide">Close</button>
+    </div>
+  </div>
+
+  <script src="player.js"></script>
+</body>
+</html>
