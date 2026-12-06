@@ -3,24 +3,24 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0e0f13" />
+  <meta name="description" content="NovaPlayer — a full-featured, zero-install HTML5 video player." />
   <title>NovaPlayer — Video Player</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand">▶ NovaPlayer</div>
     <form id="urlForm" class="url-form">
-      <input id="urlInput" type="url" placeholder="Paste a video URL (mp4, webm, ogg)…" />
+      <input id="urlInput" type="url" placeholder="Paste a video or stream URL (mp4, webm, m3u8, mpd)…" />
       <button type="submit">Load URL</button>
     </form>
-    <label class="btn-file">
-      Open files
-      <input id="fileInput" type="file" accept="video/*,audio/*" multiple hidden />
-    </label>
-    <label class="btn-file">
-      Subtitles
-      <input id="subInput" type="file" accept=".vtt,.srt" hidden />
-    </label>
+    <button id="openBtn" class="btn-file" type="button">Open files</button>
+    <input id="fileInput" type="file" accept="video/*,audio/*,.mkv,.srt,.vtt" multiple hidden />
+    <input id="subInput" type="file" accept=".vtt,.srt" hidden />
   </header>
 
   <main class="layout" id="layout">
@@ -38,15 +38,19 @@
       <div class="spinner" id="spinner"></div>
       <div class="osd" id="osd"></div>
       <div class="big-play" id="bigPlay">▶</div>
+      <div class="rec-badge" id="recBadge">● REC</div>
 
       <div class="controls" id="controls">
         <div class="progress" id="progress">
           <div class="buffered" id="buffered"></div>
           <div class="played" id="played"></div>
           <div class="ab-range" id="abRange"></div>
+          <div class="marks" id="chapterMarks"></div>
+          <div class="marks" id="bookmarkMarks"></div>
           <div class="thumb" id="thumb"></div>
           <div class="preview" id="preview">
             <canvas id="previewCanvas" width="160" height="90"></canvas>
+            <span id="previewLabel" class="preview-label"></span>
             <span id="previewTime">0:00</span>
           </div>
         </div>
@@ -56,23 +60,29 @@
             <button id="prevBtn" title="Previous (Shift+P)">⏮</button>
             <button id="playBtn" title="Play/Pause (Space/K)">▶</button>
             <button id="nextBtn" title="Next (Shift+N)">⏭</button>
-            <button id="backBtn" title="Back 10s (J / ←)">⟲10</button>
-            <button id="fwdBtn" title="Forward 10s (L / →)">10⟳</button>
+            <button id="backBtn" title="Back 10s (J)">⟲10</button>
+            <button id="fwdBtn" title="Forward 10s (L)">10⟳</button>
             <div class="volume">
               <button id="muteBtn" title="Mute (M)">🔊</button>
-              <input id="volume" type="range" min="0" max="1" step="0.01" value="1" />
+              <input id="volume" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume" />
             </div>
             <span class="time"><span id="current">0:00</span> / <span id="duration">0:00</span></span>
+            <span class="chapter-label" id="chapterLabel"></span>
+            <span class="live-badge" id="liveBadge">LIVE</span>
           </div>
 
           <div class="group">
             <button id="abBtn" title="A-B repeat (B)">A-B</button>
             <button id="loopBtn" title="Loop (R)">🔁</button>
             <button id="ccBtn" title="Subtitles (C)">CC</button>
+            <button id="bookmarkBtn" title="Add bookmark (Shift+B)">🔖</button>
             <button id="shotBtn" title="Screenshot (S)">📷</button>
             <div class="menu-wrap">
               <button id="settingsBtn" title="Settings">⚙</button>
               <div class="menu" id="settingsMenu">
+                <label id="qualityRow" hidden>Quality
+                  <select id="quality"></select>
+                </label>
                 <label>Speed
                   <select id="speed">
                     <option value="0.25">0.25×</option>
@@ -96,13 +106,12 @@
                 <label>Brightness <input id="brightness" type="range" min="0.2" max="2" step="0.05" value="1" /></label>
                 <label>Contrast <input id="contrast" type="range" min="0.2" max="2" step="0.05" value="1" /></label>
                 <label>Saturation <input id="saturate" type="range" min="0" max="3" step="0.05" value="1" /></label>
-                <label>Volume boost <input id="boost" type="range" min="1" max="4" step="0.1" value="1" /></label>
                 <label class="check"><input id="autoplayNext" type="checkbox" checked /> Autoplay next</label>
                 <label class="check"><input id="mirror" type="checkbox" /> Mirror video</label>
-                <button id="resetFx" class="wide">Reset effects</button>
+                <button id="resetFx" class="wide">Reset picture</button>
               </div>
             </div>
-            <button id="playlistBtn" title="Toggle playlist">☰</button>
+            <button id="playlistBtn" title="Toggle side panel">☰</button>
             <button id="theaterBtn" title="Theater mode (T)">▭</button>
             <button id="pipBtn" title="Picture-in-Picture (P)">⧉</button>
             <button id="fsBtn" title="Fullscreen (F)">⛶</button>
@@ -111,16 +120,178 @@
       </div>
     </section>
 
-    <aside class="playlist" id="playlist">
-      <div class="pl-head">
-        <h2>Playlist</h2>
-        <div>
-          <button id="shuffleBtn" title="Shuffle">🔀</button>
-          <button id="clearBtn" title="Clear playlist">🗑</button>
+    <aside class="side" id="side">
+      <nav class="tabs" id="tabs">
+        <button data-tab="list" class="active">Playlist</button>
+        <button data-tab="chapters">Chapters</button>
+        <button data-tab="marks">Bookmarks</button>
+        <button data-tab="subs">Subtitles</button>
+        <button data-tab="audio">Audio</button>
+        <button data-tab="party">Together</button>
+        <button data-tab="tools">Tools</button>
+      </nav>
+
+      <!-- Playlist -->
+      <section class="pane active" data-pane="list">
+        <div class="pane-head">
+          <div class="btn-row">
+            <button id="shuffleBtn" title="Shuffle">🔀 Shuffle</button>
+            <button id="clearBtn" title="Clear playlist">🗑 Clear</button>
+          </div>
+          <div class="btn-row">
+            <button id="importPlBtn" title="Import .json / .m3u playlist">Import</button>
+            <button id="exportJsonBtn">Export JSON</button>
+            <button id="exportM3uBtn">Export M3U</button>
+            <input id="importPlInput" type="file" accept=".json,.m3u,.m3u8,.txt" hidden />
+          </div>
         </div>
-      </div>
-      <ol id="plList"></ol>
-      <p class="muted pl-empty" id="plEmpty">No videos yet. Open files, drop them on the player, or paste a URL.</p>
+        <ol id="plList" class="list"></ol>
+        <p class="muted empty" id="plEmpty">No videos yet. Open files, drop them on the player, or paste a URL. Your playlist is saved between visits.</p>
+      </section>
+
+      <!-- Chapters -->
+      <section class="pane" data-pane="chapters">
+        <div class="pane-head">
+          <form id="chapterForm" class="inline-form">
+            <input id="chapterName" placeholder="Chapter name" />
+            <button type="submit">Add at current time</button>
+          </form>
+          <div class="btn-row">
+            <button id="chapterImportBtn">Import .vtt / .txt</button>
+            <button id="chapterPasteBtn">Paste list</button>
+            <button id="chapterCopyBtn">Copy list</button>
+            <button id="chapterClearBtn">Clear</button>
+            <input id="chapterInput" type="file" accept=".vtt,.txt" hidden />
+          </div>
+          <div id="chapterPasteBox" class="paste-box" hidden>
+            <textarea id="chapterText" rows="6" placeholder="0:00 Intro&#10;1:23 Getting started&#10;12:05 Wrap-up"></textarea>
+            <button id="chapterApply" class="wide">Apply chapters</button>
+          </div>
+        </div>
+        <ol id="chapterList" class="list"></ol>
+        <p class="muted empty">No chapters for this video. Add them above, import a WebVTT chapters file, or paste lines like <code>1:23 Title</code>. <kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> jumps between chapters.</p>
+      </section>
+
+      <!-- Bookmarks -->
+      <section class="pane" data-pane="marks">
+        <div class="pane-head">
+          <div class="btn-row">
+            <button id="bookmarkAddBtn">🔖 Bookmark this moment</button>
+            <button id="bookmarkClearBtn">Clear</button>
+          </div>
+        </div>
+        <ol id="bookmarkList" class="list marks-list"></ol>
+        <p class="muted empty">No bookmarks for this video. Press <kbd>Shift</kbd>+<kbd>B</kbd> anytime to save the current moment.</p>
+      </section>
+
+      <!-- Subtitles -->
+      <section class="pane" data-pane="subs">
+        <div class="form">
+          <div class="btn-row">
+            <button id="subLoadBtn">Load .srt / .vtt</button>
+            <button id="subToggleBtn">Toggle (C)</button>
+          </div>
+          <label>Track <select id="subTrack"><option value="">None</option></select></label>
+          <label>Size <input id="subSize" type="range" min="50" max="250" step="5" value="100" /><output id="subSizeOut">100%</output></label>
+          <label>Text colour <input id="subColor" type="color" value="#ffffff" /></label>
+          <label>Background <input id="subBg" type="range" min="0" max="1" step="0.05" value="0.65" /><output id="subBgOut">65%</output></label>
+          <label>Font
+            <select id="subFont">
+              <option value="system-ui, sans-serif">Sans-serif</option>
+              <option value="Georgia, serif">Serif</option>
+              <option value="ui-monospace, monospace">Monospace</option>
+              <option value="'Comic Sans MS', 'Comic Neue', cursive">Casual</option>
+            </select>
+          </label>
+          <label class="check"><input id="subShadow" type="checkbox" checked /> Text outline</label>
+          <div class="offset">
+            <span>Timing offset</span>
+            <button id="subEarlier" title="Earlier (Z)">−0.1s</button>
+            <output id="subOffsetOut">0.0s</output>
+            <button id="subLater" title="Later (X)">+0.1s</button>
+          </div>
+          <p class="muted small">Subtitles appear too early? Press <kbd>X</kbd>. Too late? Press <kbd>Z</kbd>.</p>
+          <button id="subReset" class="wide">Reset subtitle style</button>
+        </div>
+      </section>
+
+      <!-- Audio -->
+      <section class="pane" data-pane="audio">
+        <div class="form">
+          <label>Preset
+            <select id="eqPreset"></select>
+          </label>
+          <div class="eq" id="eqBands"></div>
+          <label>Volume boost <input id="boost" type="range" min="1" max="4" step="0.1" value="1" /><output id="boostOut">100%</output></label>
+          <label>Balance <input id="balance" type="range" min="-1" max="1" step="0.05" value="0" /><output id="balanceOut">C</output></label>
+          <label class="check"><input id="nightMode" type="checkbox" /> Night mode (even out loud &amp; quiet parts)</label>
+          <label class="check"><input id="monoMode" type="checkbox" /> Mono</label>
+          <button id="audioReset" class="wide">Reset audio</button>
+          <p class="muted small">Audio effects work on local files. Web URLs need the server to allow it (CORS), otherwise they go silent — reset audio to fix.</p>
+        </div>
+      </section>
+
+      <!-- Watch together -->
+      <section class="pane" data-pane="party">
+        <div class="form">
+          <p class="muted small">Watch in sync with friends. Each person opens the same video on their own device, then joins the room. Play, pause, seek and speed stay in sync.</p>
+          <label>Your name <input id="partyName" maxlength="24" placeholder="Guest" /></label>
+          <div id="partyIdle">
+            <button id="partyCreate" class="wide primary">Create a room</button>
+            <form id="partyJoinForm" class="inline-form">
+              <input id="partyCode" placeholder="Room code" autocomplete="off" />
+              <button type="submit">Join</button>
+            </form>
+          </div>
+          <div id="partyActive" hidden>
+            <div class="room-code">Room <b id="partyRoom"></b> <button id="partyCopy">Copy code</button></div>
+            <div id="partyPeople" class="muted small"></div>
+            <button id="partyLeave" class="wide">Leave room</button>
+          </div>
+          <div id="partyStatus" class="muted small"></div>
+        </div>
+        <ol id="partyChat" class="chat"></ol>
+        <form id="partyChatForm" class="inline-form chat-form" hidden>
+          <input id="partyMsg" placeholder="Say something…" autocomplete="off" maxlength="300" />
+          <button type="submit">Send</button>
+        </form>
+      </section>
+
+      <!-- Tools -->
+      <section class="pane" data-pane="tools">
+        <div class="form">
+          <h3>Appearance</h3>
+          <label>Theme
+            <select id="themeSel">
+              <option value="dark">Dark</option>
+              <option value="light">Light</option>
+              <option value="auto">Match system</option>
+            </select>
+          </label>
+          <label>Accent colour <input id="accentColor" type="color" value="#5b8cff" /></label>
+          <div class="swatches" id="swatches"></div>
+
+          <h3>Export clip or GIF</h3>
+          <p class="muted small">Set a range with <kbd>B</kbd> (A-B repeat), or the next 5 seconds are used.</p>
+          <label>GIF width
+            <select id="gifWidth"><option>240</option><option selected>320</option><option>480</option></select>
+          </label>
+          <label>GIF frame rate
+            <select id="gifFps"><option>8</option><option selected>12</option><option>15</option></select>
+          </label>
+          <div class="btn-row">
+            <button id="clipBtn">🎞 Save clip (.webm)</button>
+            <button id="gifBtn">🖼 Save GIF</button>
+          </div>
+          <div class="progressbar" id="exportProgress" hidden><div></div></div>
+          <div id="exportStatus" class="muted small"></div>
+
+          <h3>App</h3>
+          <button id="installBtn" class="wide primary" hidden>⬇ Install NovaPlayer</button>
+          <p class="muted small" id="installNote">Install from your browser menu (“Install app” / “Add to Home Screen”) to use NovaPlayer offline and open videos with it.</p>
+          <button id="helpBtn" class="wide">⌨ Keyboard shortcuts</button>
+        </div>
+      </section>
     </aside>
   </main>
 
@@ -131,6 +302,7 @@
         <tr><td><kbd>Space</kbd> / <kbd>K</kbd></td><td>Play / Pause</td></tr>
         <tr><td><kbd>←</kbd> / <kbd>→</kbd></td><td>Seek −5s / +5s</td></tr>
         <tr><td><kbd>J</kbd> / <kbd>L</kbd></td><td>Seek −10s / +10s</td></tr>
+        <tr><td><kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd></td><td>Previous / next chapter</td></tr>
         <tr><td><kbd>↑</kbd> / <kbd>↓</kbd></td><td>Volume up / down</td></tr>
         <tr><td><kbd>0</kbd>–<kbd>9</kbd></td><td>Jump to 0%–90%</td></tr>
         <tr><td><kbd>,</kbd> / <kbd>.</kbd></td><td>Frame step (paused)</td></tr>
@@ -140,16 +312,29 @@
         <tr><td><kbd>T</kbd></td><td>Theater mode</td></tr>
         <tr><td><kbd>P</kbd></td><td>Picture-in-Picture</td></tr>
         <tr><td><kbd>C</kbd></td><td>Toggle subtitles</td></tr>
+        <tr><td><kbd>Z</kbd> / <kbd>X</kbd></td><td>Subtitle timing −/+ 0.1s</td></tr>
         <tr><td><kbd>R</kbd></td><td>Toggle loop</td></tr>
         <tr><td><kbd>B</kbd></td><td>Set A / B / clear repeat</td></tr>
+        <tr><td><kbd>Shift</kbd>+<kbd>B</kbd></td><td>Add bookmark</td></tr>
         <tr><td><kbd>S</kbd></td><td>Screenshot</td></tr>
-        <tr><td><kbd>Shift</kbd>+<kbd>N</kbd> / <kbd>P</kbd></td><td>Next / previous</td></tr>
+        <tr><td><kbd>Shift</kbd>+<kbd>N</kbd> / <kbd>P</kbd></td><td>Next / previous video</td></tr>
         <tr><td><kbd>?</kbd></td><td>This help</td></tr>
       </table>
       <button id="closeHelp" class="wide">Close</button>
     </div>
   </div>
 
-  <script src="player.js"></script>
+  <script src="js/core.js"></script>
+  <script src="js/library.js"></script>
+  <script src="js/streaming.js"></script>
+  <script src="js/chapters.js"></script>
+  <script src="js/bookmarks.js"></script>
+  <script src="js/subtitles.js"></script>
+  <script src="js/audio.js"></script>
+  <script src="js/export.js"></script>
+  <script src="js/together.js"></script>
+  <script src="js/theme.js"></script>
+  <script src="js/pwa.js"></script>
+  <script>Nova.start();</script>
 </body>
 </html>

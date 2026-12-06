@@ -1,27 +1,54 @@
 # ▶ NovaPlayer
 
-A full-featured, zero-dependency HTML5 video player that runs entirely in your browser.
-No build step, no server, no uploads — your files never leave your computer.
+A full-featured video player that runs entirely in your browser — no install, no account, no build step.
+Your files never leave your computer.
 
-**Live demo:** https://meztking.github.io/video-player/
+**Live demo:** https://meztking.github.io/video-player/ *(after GitHub Pages is enabled — see below)*
 
 ![NovaPlayer screenshot](docs/screenshot.png)
 
 ## Features
 
-- **Playback** — play/pause, ±5s/±10s seek, frame-by-frame stepping, jump to 0–90%
-- **Playlist** — open multiple files, drag & drop, add by URL, reorder by dragging, shuffle, remove, autoplay next
-- **Seek bar** — buffered indicator, click/drag scrubbing, **hover thumbnail previews**
-- **Audio** — volume slider, mute, **volume boost up to 400%** (Web Audio)
-- **Speed** — 0.25× to 3× (and fine steps with `<` / `>`)
-- **Subtitles** — load `.srt` or `.vtt` (SRT auto-converted), toggle on/off
-- **Repeat** — loop and **A-B repeat** with a highlighted range
-- **Video effects** — brightness, contrast, saturation, mirror, fit / fill / stretch
-- **Screenshot** — save the current frame as PNG (with effects applied)
-- **Views** — fullscreen, theater mode, Picture-in-Picture, hideable playlist
-- **Remembers** — resume position per video, volume, speed, aspect, URL playlist
-- **Media keys** — hardware media keys / lock-screen controls via Media Session API
-- Auto-hiding controls, loading spinner, on-screen display, responsive layout
+### Playback
+- Play/pause, ±5s/±10s seek, frame-by-frame stepping, jump to 0–90%
+- Speed 0.25×–3×, loop, **A-B repeat**, resume where you left off
+- Seek bar with buffered indicator, scrubbing and **hover thumbnail previews**
+- Fullscreen, theater mode, Picture-in-Picture, hardware media keys
+
+### Streaming
+- **HLS (`.m3u8`)** and **DASH (`.mpd`)** streams, loaded on demand via hls.js and dash.js
+- **Quality picker** (Auto / 1080p / 720p …), live-stream badge
+
+### Playlist
+- Open many files, drag & drop, add web links, drag to reorder, shuffle, autoplay next
+- **Remembered between visits** — including local files (Chrome/Edge keep file access; other browsers keep a copy of files up to 400 MB)
+- **Import/export** playlists as JSON or M3U
+
+### Chapters & bookmarks
+- **Chapters**: add at the current time, import WebVTT chapter files, or paste lines like `1:23 Intro`. Shown on the seek bar and in the hover preview; `Shift+←/→` jumps between them
+- **Bookmarks**: `Shift+B` saves a moment with a thumbnail; rename, jump, delete
+
+### Subtitles
+- Load `.srt` or `.vtt` (several tracks per video), switch tracks
+- **Style**: size, colour, background, font, outline
+- **Timing offset** for out-of-sync subtitles (`Z` / `X` = ∓0.1s)
+
+### Audio
+- **10-band equalizer** with 11 presets (Bass boost, Vocal, Rock, Podcast …)
+- Volume boost up to 400%, left/right balance, **night mode** (compressor), mono
+
+### Export
+- **Save a clip** of any range as `.webm` (with sound)
+- **Save an animated GIF** (built-in encoder, choose width & frame rate)
+- Screenshot the current frame as PNG
+
+### Watch together
+- Create a room, share the 6-letter code, and everyone's play / pause / seek / speed stays in sync
+- Built-in chat. Peer-to-peer (WebRTC via PeerJS) — video is never uploaded; each person plays their own copy
+
+### Look & app
+- Dark, light or match-system theme, any accent colour
+- **Installable app (PWA)**: works offline, and once installed you can *Open with → NovaPlayer* from your file manager
 
 ## Keyboard shortcuts
 
@@ -30,6 +57,7 @@ No build step, no server, no uploads — your files never leave your computer.
 | `Space` / `K` | Play / Pause |
 | `←` / `→` | Seek −5s / +5s |
 | `J` / `L` | Seek −10s / +10s |
+| `Shift+←` / `Shift+→` | Previous / next chapter |
 | `↑` / `↓` | Volume |
 | `0`–`9` | Jump to 0%–90% |
 | `,` / `.` | Previous / next frame (paused) |
@@ -38,35 +66,52 @@ No build step, no server, no uploads — your files never leave your computer.
 | `F` / double-click | Fullscreen |
 | `T` | Theater mode |
 | `P` | Picture-in-Picture |
-| `C` | Subtitles |
+| `C` | Subtitles on/off |
+| `Z` / `X` | Subtitle timing −/+ 0.1s |
 | `R` | Loop |
 | `B` | Set A → set B → clear |
+| `Shift+B` | Bookmark |
 | `S` | Screenshot |
 | `Shift+N` / `Shift+P` | Next / previous video |
 | `?` | Help |
 
-## Usage
+## Running it
 
-Open `index.html` in any modern browser, or run a local server:
+Open `index.html` directly, or serve the folder (needed for the offline/installable app):
 
 ```bash
 python3 -m http.server 8000
-# then visit http://localhost:8000
+# visit http://localhost:8000
 ```
 
-Supported formats are whatever your browser can decode (MP4/H.264, WebM, Ogg, and often MKV/MOV).
+### Publish with GitHub Pages
+1. Repo **Settings → General → Change visibility → Public** (Pages on private repos needs a paid plan)
+2. **Settings → Pages** → Branch `main`, folder `/ (root)` → Save
+3. Open `https://<your-username>.github.io/video-player/`
 
-## Notes
-
-- Screenshots and volume boost on **remote URLs** require the server to send CORS headers; local files always work.
-- Local files can't be restored after reload (browser security), but their resume positions are remembered.
+## Notes & limits
+- Formats are whatever your browser decodes (MP4/H.264, WebM, Ogg; MKV/MOV often work in Chromium).
+- Screenshots, GIF/clip export and audio effects on **web links** need the server to allow cross-origin access (CORS). Local files always work.
+- Watch together uses the free public PeerJS server to introduce peers; some strict networks block peer-to-peer connections.
+- Saved clips are WebM files produced by the browser recorder; some players can't seek inside them.
 
 ## Project structure
 
 ```
-index.html   markup
-style.css    styling
-player.js    all player logic
+index.html        page markup
+style.css         styles (dark + light themes)
+manifest.json     installable-app manifest   sw.js   offline service worker
+icons/            app icons
+js/core.js        playback, playlist, controls, keyboard, plugin hooks
+js/library.js     remembered files (IndexedDB), playlist import/export
+js/streaming.js   HLS / DASH + quality picker
+js/chapters.js    chapters          js/bookmarks.js   bookmarks
+js/subtitles.js   subtitle loading, styling, timing
+js/audio.js       equalizer, boost, balance, night mode
+js/export.js      clip recorder + GIF encoder
+js/together.js    watch-together rooms and chat
+js/theme.js       themes & accent colour
+js/pwa.js         install prompt & service worker registration
 ```
 
 ## License

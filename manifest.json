@@ -1,0 +1,30 @@
+{
+  "name": "NovaPlayer",
+  "short_name": "NovaPlayer",
+  "description": "A full-featured video player that runs in your browser.",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone"],
+  "background_color": "#0e0f13",
+  "theme_color": "#0e0f13",
+  "categories": ["entertainment", "multimedia"],
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ],
+  "file_handlers": [
+    {
+      "action": "./",
+      "accept": {
+        "video/*": [".mp4", ".m4v", ".webm", ".mkv", ".mov", ".ogv", ".avi"],
+        "audio/*": [".mp3", ".m4a", ".wav", ".ogg", ".flac", ".opus", ".aac"]
+      },
+      "launch_type": "multiple-clients"
+    }
+  ],
+  "launch_handler": { "client_mode": "focus-existing" }
+}
