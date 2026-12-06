@@ -89,6 +89,29 @@ Your files never leave your computer.
 | `Shift+N` / `Shift+P` | Next / previous video |
 | `?` | Help |
 
+## Updates
+
+NovaPlayer keeps itself up to date:
+
+- It checks for a new version when it starts, every few hours while open, and when you return to the tab
+  (turn this off under **Tools → Updates**, or press **Check now**).
+- When one is out, a small bar offers **Update now**. Your playlist, settings and the exact spot in the video are kept;
+  after the reload you're back where you were, with a **What's new** summary.
+- **Later** hides the reminder for a day. Updating waits if a conversion is running, and warns before leaving a watch-together room.
+- Copies running somewhere else (a local server or another host) check the official site and link to the newest version.
+- The offline copy refreshes itself with each update; the 32 MB converter stays cached and is never re-downloaded.
+
+### Publishing a new version
+
+```bash
+node tools/release.mjs 3.2.0 "What changed" "Another change"   # or: patch | minor | major
+git commit -am "Release 3.2.0" && git push
+```
+
+The script updates `js/version.js`, `sw.js`, `version.json` and `CHANGELOG.md` together.
+A GitHub Action (`.github/workflows/version-check.yml`) fails if those versions ever disagree.
+Everyone with NovaPlayer open gets the update offer within a few hours, or the next time they start it.
+
 ## Running it
 
 Open `index.html` directly, or serve the folder (needed for the offline/installable app):
@@ -136,6 +159,9 @@ index.html        page markup
 style.css         styles (dark + light themes)
 manifest.json     installable-app manifest   sw.js   offline service worker
 icons/            app icons
+js/version.js     the running version          version.json   latest version + release notes (update feed)
+js/updater.js     update checks, one-click update, what's new
+tools/release.mjs release script               CHANGELOG.md   full history
 js/core.js        playback, playlist, controls, keyboard, plugin hooks
 js/library.js     remembered files (IndexedDB), playlist import/export
 js/streaming.js   HLS / DASH + quality picker

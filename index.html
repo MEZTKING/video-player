@@ -363,6 +363,14 @@
           <div class="progressbar" id="exportProgress" hidden><div></div></div>
           <div id="exportStatus" class="muted small"></div>
 
+          <h3>Updates</h3>
+          <div class="update-row">
+            <div><b>NovaPlayer <span id="appVersion"></span></b><div id="updStatus" class="muted small"></div></div>
+            <button id="updCheckBtn">Check now</button>
+          </div>
+          <label class="check"><input type="checkbox" id="autoUpdate" checked /> Check for updates automatically</label>
+          <button id="whatsNewBtn" class="wide">📝 Release notes</button>
+
           <h3>App</h3>
           <button id="installBtn" class="wide primary" hidden>⬇ Install NovaPlayer</button>
           <p class="muted small" id="installNote">Install from your browser menu (“Install app” / “Add to Home Screen”) to use NovaPlayer offline and open videos with it.</p>
@@ -371,6 +379,23 @@
       </section>
     </aside>
   </main>
+
+  <div class="update-bar" id="updateBar" role="status" hidden>
+    <div class="ub-text"><b id="updTitle"></b><div id="updText" class="small"></div></div>
+    <div class="btn-row">
+      <button id="updNotes">What's new</button>
+      <button id="updLater">Later</button>
+      <button id="updApply" class="primary">Update now</button>
+    </div>
+  </div>
+
+  <div class="modal" id="whatsNewModal">
+    <div class="modal-box whats-new">
+      <h2 id="whatsNewTitle">What's new</h2>
+      <div id="whatsNewBody"></div>
+      <button id="closeWhatsNew" class="wide">Close</button>
+    </div>
+  </div>
 
   <div class="modal" id="helpModal">
     <div class="modal-box">
@@ -401,6 +426,7 @@
     </div>
   </div>
 
+  <script src="js/version.js"></script>
   <script src="js/core.js"></script>
   <script src="js/library.js"></script>
   <script src="js/streaming.js"></script>
@@ -413,6 +439,7 @@
   <script src="js/theme.js"></script>
   <script src="js/pwa.js"></script>
   <script src="js/compat.js"></script>
+  <script src="js/updater.js"></script>
   <script>Nova.start();</script>
 </body>
 </html>

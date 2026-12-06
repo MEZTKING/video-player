@@ -391,3 +391,21 @@ button:disabled { opacity: .5; cursor: default; }
 .player.fixed-volume .volume input { display: none; }
 .btn-row button.primary { background: var(--accent); color: #fff; border-color: transparent; }
 .player:has(.compat-banner:not([hidden])) .big-play { opacity: 0; }
+
+/* ---------- Updater ---------- */
+.update-row { display: flex; align-items: center; gap: 10px; }
+.update-row > div { flex: 1; }
+.update-row button { background: var(--panel-2); border: 1px solid var(--line); white-space: nowrap; }
+.update-bar {
+  position: fixed; right: 16px; bottom: 16px; z-index: 15; width: min(400px, calc(100vw - 32px));
+  background: var(--panel); color: var(--text); border: 1px solid var(--line); border-left: 4px solid var(--accent);
+  border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 10px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, .35); animation: rise .3s ease-out;
+}
+.update-bar .btn-row { justify-content: flex-end; }
+.update-bar .ub-text .small { color: var(--muted); margin-top: 2px; }
+@keyframes rise { from { transform: translateY(20px); opacity: 0; } }
+.whats-new h3 { margin: 14px 0 4px; font-size: 14px; color: var(--accent); }
+.whats-new ul { margin: 0; padding-left: 20px; }
+.whats-new li { margin: 3px 0; }
+#whatsNewBody { max-height: 60vh; overflow-y: auto; }

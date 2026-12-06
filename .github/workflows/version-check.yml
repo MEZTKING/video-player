@@ -1,0 +1,16 @@
+# Guards the in-app updater: the version in the code, the service worker and version.json must always match,
+# otherwise running copies could be told about an update that never arrives (or loop on one).
+name: Version check
+on: [push, pull_request]
+jobs:
+  versions-match:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare versions
+        run: |
+          app=$(grep -oP "NOVA_VERSION = '\K[^']+" js/version.js)
+          sw=$(grep -oP "const VERSION = '\K[^']+" sw.js)
+          feed=$(node -p "require('./version.json').version")
+          echo "js/version.js=$app  sw.js=$sw  version.json=$feed"
+          test "$app" = "$sw" && test "$app" = "$feed"
