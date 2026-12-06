@@ -66,7 +66,14 @@
       try {
         handles = await window.showOpenFilePicker({
           multiple: true,
-          types: [{ description: 'Video, audio & subtitles', accept: { 'video/*': [], 'audio/*': [], 'text/vtt': ['.vtt'], 'application/x-subrip': ['.srt'] } }],
+          types: [{
+            description: 'Video, audio & subtitles',
+            accept: {
+              'video/*': ['.mkv', '.mp4', '.m4v', '.webm', '.mov', '.avi', '.wmv', '.flv', '.ts', '.m2ts', '.mts', '.3gp', '.mpg', '.mpeg', '.vob', '.ogv', '.rm', '.rmvb', '.asf', '.divx', '.f4v', '.mxf'],
+              'audio/*': ['.mp3', '.m4a', '.aac', '.flac', '.wav', '.ogg', '.opus', '.wma', '.ac3', '.dts', '.ape', '.mka'],
+              'text/plain': ['.srt', '.vtt', '.ass', '.ssa', '.sbv'],
+            },
+          }],
         });
       } catch (err) {
         if (err.name === 'AbortError') return; // user cancelled

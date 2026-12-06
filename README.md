@@ -7,6 +7,8 @@ Your files never leave your computer.
 
 ![NovaPlayer screenshot](docs/screenshot.png)
 
+![Converting an unsupported AVI file on the device](docs/screenshot-converter.png)
+
 ## Features
 
 ### Playback
@@ -14,6 +16,17 @@ Your files never leave your computer.
 - Speed 0.25×–3×, loop, **A-B repeat**, resume where you left off
 - Seek bar with buffered indicator, scrubbing and **hover thumbnail previews**
 - Fullscreen, theater mode, Picture-in-Picture, hardware media keys
+
+### Plays (almost) anything
+- **Built-in converter:** when the browser can't play a file, NovaPlayer looks inside it and fixes it **on your device** — nothing is uploaded
+  - Repackages files whose contents are fine but whose container isn't (FLV, AVI, TS, MKV…) in seconds, with no quality loss
+  - Converts only what's needed: just the sound (Dolby AC-3/E-AC-3, DTS, TrueHD, WMA…) or the picture (Xvid/DivX, WMV, MPEG-2, HEVC where unsupported, 10-bit H.264…)
+  - Convert the whole file, or just the next 10/30 minutes for big files; save the converted copy
+  - Powered by FFmpeg compiled to WebAssembly; the ≈32 MB converter downloads on first use and is then cached for offline use
+- **Embedded subtitles** (SRT, ASS, WebVTT, MP4 text) are extracted from MKV/MP4 files and added automatically
+- **Pick any audio track** in files with several (e.g. different languages)
+- **Formats tab** shows exactly which codecs your browser supports and what's inside the current file
+- Detects silently failing files too: no picture, or no sound
 
 ### Streaming
 - **HLS (`.m3u8`)** and **DASH (`.mpd`)** streams, loaded on demand via hls.js and dash.js
@@ -29,7 +42,8 @@ Your files never leave your computer.
 - **Bookmarks**: `Shift+B` saves a moment with a thumbnail; rename, jump, delete
 
 ### Subtitles
-- Load `.srt` or `.vtt` (several tracks per video), switch tracks
+- Load **SRT, WebVTT, ASS/SSA and SBV** (several tracks per video), switch tracks
+- **Automatic text-encoding detection** for older non-Unicode subtitle files (Cyrillic, Arabic, Greek, Hebrew, Turkish, Central European, Thai, Vietnamese, Chinese, Japanese, Korean…), with a manual override
 - **Style**: size, colour, background, font, outline
 - **Timing offset** for out-of-sync subtitles (`Z` / `X` = ∓0.1s)
 
@@ -89,8 +103,28 @@ python3 -m http.server 8000
 2. **Settings → Pages** → Branch `main`, folder `/ (root)` → Save
 3. Open `https://<your-username>.github.io/video-player/`
 
+## Browser & device support
+
+| | Chrome / Edge | Firefox | Safari (Mac) | iPhone / iPad | Android |
+| --- | --- | --- | --- | --- | --- |
+| Playback, playlist, subtitles, chapters, bookmarks | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Converter for unsupported files | ✓ | ✓ | ✓ (15+) | ✓ (iOS 15+, memory permitting) | ✓ |
+| HLS / DASH streams | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Remember local files between visits | ✓ any size | ✓ ≤ 400 MB | ✓ ≤ 400 MB | ✓ ≤ 400 MB | ✓ |
+| Clip recording | ✓ | ✓ | ✓ (MP4) | — | ✓ |
+| Equalizer & audio effects | ✓ | ✓ | ✓ | ✓ | ✓ |
+
+Fallbacks are built in for Safari's prefixed fullscreen and Picture-in-Picture, iPhone's video-only fullscreen and
+read-only volume, touch screens without hover, and older engines without `plaintext-only` editing or vertical sliders.
+Browsers older than about 2021 get a clear "please update" message instead of a broken page.
+
+*Automated tests run in Chromium. Firefox and Safari support comes from feature detection and fallbacks, but they
+haven't been through the same automated test run, so please report anything that misbehaves there.*
+
 ## Notes & limits
-- Formats are whatever your browser decodes (MP4/H.264, WebM, Ogg; MKV/MOV often work in Chromium).
+- Files your browser can't decode are converted on your device. Repackaging and sound fixes take seconds; converting the picture runs at roughly real-time speed or slower, so for long videos convert 10 or 30 minutes at a time.
+- The converter needs NovaPlayer to be opened from a web address (GitHub Pages or a local server), not by double-clicking `index.html`. Files up to about 2 GB can be converted in one go.
+- Image-based subtitles (Blu-ray PGS, DVD VobSub) can't be turned into text.
 - Screenshots, GIF/clip export and audio effects on **web links** need the server to allow cross-origin access (CORS). Local files always work.
 - Watch together uses the free public PeerJS server to introduce peers; some strict networks block peer-to-peer connections.
 - Saved clips are WebM files produced by the browser recorder; some players can't seek inside them.
@@ -112,6 +146,8 @@ js/export.js      clip recorder + GIF encoder
 js/together.js    watch-together rooms and chat
 js/theme.js       themes & accent colour
 js/pwa.js         install prompt & service worker registration
+js/compat.js      format detection and on-device conversion (FFmpeg.wasm)
+vendor/ffmpeg/    @ffmpeg/ffmpeg loader (MIT); the GPL FFmpeg core is fetched from a CDN, not stored here
 ```
 
 ## License

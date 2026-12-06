@@ -68,18 +68,22 @@
   const keymap = {};           // 'shift+b' => fn
 
   const persist = () => {
-    store.set('playlist', playlist.map(({ name, src, key, type, stream, duration }) =>
-      ({ name, key, type, stream, duration, src: type === 'url' ? src : undefined })));
+    // A converted item plays from a temporary blob; always save its original address.
+    store.set('playlist', playlist.map(({ name, key, type, stream, duration, src, originalSrc }) => ({
+      name, key, type, stream,
+      duration: isFinite(duration) ? duration : undefined,
+      src: type === 'url' ? (originalSrc || src) : undefined,
+    })));
     emit('playlistchange', playlist);
   };
 
-  const isMedia = (f) => f.type.startsWith('video/') || f.type.startsWith('audio/') ||
-    /\.(mkv|mp4|webm|ogv|mov|m4v|avi|mp3|m4a|wav|ogg|oga|flac|aac|opus)$/i.test(f.name);
+  const MEDIA_EXT = /\.(mkv|mk3d|mp4|m4v|webm|ogv|ogm|mov|qt|avi|divx|xvid|wmv|asf|flv|f4v|ts|m2ts|mts|m2t|tp|trp|3gp|3g2|mpg|mpeg|mpe|m1v|m2v|vob|evo|rm|rmvb|dv|mxf|nut|y4m|wtv|dvr-ms|h264|264|h265|hevc|265|ivf|mp3|m4a|m4b|aac|ac3|eac3|dts|wav|wv|ogg|oga|opus|flac|alac|aif|aiff|ape|wma|amr|mka|mid|caf)$/i;
+  const isMedia = (f) => f.type.startsWith('video/') || f.type.startsWith('audio/') || MEDIA_EXT.test(f.name);
 
   function addFiles(fileList, handlesPromise) {
     const added = [];
     for (const f of fileList) {
-      if (/\.(srt|vtt)$/i.test(f.name)) { emit('subtitlefile', f); continue; }
+      if (/\.(srt|vtt|ass|ssa|sbv)$/i.test(f.name)) { emit('subtitlefile', f); continue; }
       if (!isMedia(f)) continue;
       const key = 'f:' + f.name + ':' + f.size;
       let item = playlist.find((i) => i.key === key);
@@ -253,11 +257,11 @@
     video.addEventListener('loadedmetadata', () => {
       if (token !== loadToken) return;
       const saved = store.get('pos:' + item.key, 0);
-      if (isFinite(video.duration) && saved > 5 && saved < video.duration - 5) {
+      if (!item.partial && isFinite(video.duration) && saved > 5 && saved < video.duration - 5) {
         video.currentTime = saved;
         osd('Resumed at ' + fmt(saved));
       }
-      item.duration = video.duration;
+      if (!item.partial) item.duration = video.duration;
       persist();
       render();
     }, { once: true });
@@ -288,7 +292,7 @@
   let lastSave = 0;
   function saveProgress() {
     const item = playlist[index];
-    if (!item || !isFinite(video.duration) || !video.duration) return;
+    if (!item || item.partial || !isFinite(video.duration) || !video.duration) return;
     const t = video.currentTime;
     store.set('pos:' + item.key, t > video.duration - 5 ? 0 : t);
   }
@@ -469,15 +473,21 @@
   ui.shotBtn.addEventListener('click', screenshot);
 
   /* ---------- views ---------- */
+  const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
   function toggleFullscreen() {
-    if (document.fullscreenElement) document.exitFullscreen();
-    else player.requestFullscreen?.().catch(() => {});
+    if (fsElement()) { (document.exitFullscreen || document.webkitExitFullscreen).call(document); return; }
+    const req = player.requestFullscreen || player.webkitRequestFullscreen;
+    if (req) { const r = req.call(player); if (r?.catch) r.catch(() => {}); }
+    else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen(); // iPhone: only the video can go fullscreen
+    else osd('Fullscreen not supported');
   }
   async function togglePiP() {
     try {
       if (document.pictureInPictureElement) await document.exitPictureInPicture();
-      else if (document.pictureInPictureEnabled) await video.requestPictureInPicture();
-      else osd('PiP not supported');
+      else if (document.pictureInPictureEnabled && video.requestPictureInPicture) await video.requestPictureInPicture();
+      else if (video.webkitSupportsPresentationMode?.('picture-in-picture')) {
+        video.webkitSetPresentationMode(video.webkitPresentationMode === 'picture-in-picture' ? 'inline' : 'picture-in-picture');
+      } else osd('Picture-in-Picture is not supported in this browser');
     } catch { osd('PiP unavailable'); }
   }
   function toggleTheater() {
@@ -491,7 +501,9 @@
     layout.classList.toggle('no-side');
     store.set('sideHidden', layout.classList.contains('no-side'));
   });
-  document.addEventListener('fullscreenchange', () => ui.fsBtn.classList.toggle('active', !!document.fullscreenElement));
+  const onFs = () => ui.fsBtn.classList.toggle('active', !!fsElement());
+  document.addEventListener('fullscreenchange', onFs);
+  document.addEventListener('webkitfullscreenchange', onFs);
 
   /* ---------- side panel tabs ---------- */
   function showTab(name) {
@@ -548,7 +560,10 @@
   });
   video.addEventListener('error', () => {
     player.classList.remove('loading');
-    if (video.getAttribute('src') && !playlist[index]?.stream) osd('Cannot play this file or format', 2500);
+    if (!video.getAttribute('src') || playlist[index]?.stream) return;
+    // The compatibility module offers to convert; without it, just say so.
+    if (listeners.playerror?.length) emit('playerror', playlist[index], video.error);
+    else osd('Cannot play this file or format', 2500);
   });
   video.addEventListener('click', togglePlay);
   video.addEventListener('dblclick', toggleFullscreen);
@@ -675,6 +690,9 @@
     showTab(store.get('tab', 'list'));
     updateVolumeUI();
     updatePlayState();
+    const probe = document.createElement('video');
+    probe.volume = 0.5;
+    if (probe.volume !== 0.5) player.classList.add('fixed-volume'); // iOS: hardware buttons only
 
     playlist = store.get('playlist', null) ||
       // migrate the v1 storage format

@@ -28,6 +28,7 @@
       li.className = c === cur ? 'current' : '';
       li.innerHTML = `<span class="stamp">${fmt(c.t)}</span><span class="name" contenteditable="plaintext-only" spellcheck="false"></span><button class="rm" title="Delete">✕</button>`;
       const name = li.querySelector('.name');
+      if (name.contentEditable !== 'plaintext-only') name.contentEditable = 'true'; // older Firefox/Safari
       name.textContent = c.title;
       name.addEventListener('click', (e) => e.stopPropagation());
       name.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); name.blur(); } });

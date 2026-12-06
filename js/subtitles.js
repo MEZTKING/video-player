@@ -44,24 +44,154 @@
     .replace(/<\/?font[^>]*>/gi, '')
     .trim();
 
-  async function loadFile(file) {
+  /* ---------- other subtitle formats ---------- */
+  const assTime = (t) => {
+    const m = t.trim().match(/^(\d+):(\d\d):(\d\d)[.,](\d+)$/);
+    if (!m) return null;
+    const frac = (m[4] + '00').slice(0, 3);
+    return `${m[1].padStart(2, '0')}:${m[2]}:${m[3]}.${frac}`;
+  };
+  function assToVtt(text) {
+    const out = [];
+    let fields = null, inEvents = false;
+    for (const raw of text.split(/\r?\n/)) {
+      const line = raw.trim();
+      if (/^\[.*\]$/.test(line)) { inEvents = /^\[events\]$/i.test(line); continue; }
+      if (!inEvents) continue;
+      if (/^format\s*:/i.test(line)) { fields = line.slice(line.indexOf(':') + 1).split(',').map((f) => f.trim().toLowerCase()); continue; }
+      if (!/^dialogue\s*:/i.test(line) || !fields) continue;
+      const parts = line.slice(line.indexOf(':') + 1).split(',');
+      const textIdx = fields.indexOf('text');
+      const body = parts.slice(textIdx).join(',');
+      const start = assTime(parts[fields.indexOf('start')] || ''), end = assTime(parts[fields.indexOf('end')] || '');
+      if (!start || !end || /\{[^}]*\\p[1-9]/.test(body)) continue; // skip vector drawings
+      const clean = body.replace(/\{[^}]*\}/g, '').replace(/\\[Nn]/g, '\n').replace(/\\h/g, ' ').trim();
+      if (clean) out.push({ start, end, text: clean });
+    }
+    out.sort((a, b) => a.start.localeCompare(b.start));
+    return 'WEBVTT\n\n' + out.map((c) => `${c.start} --> ${c.end}\n${c.text}`).join('\n\n');
+  }
+  // YouTube .sbv: "0:00:01.000,0:00:04.000" followed by text lines.
+  const sbvToVtt = (text) => 'WEBVTT\n\n' + text.replace(/\r/g, '').trim().split(/\n{2,}/).map((block) => {
+    const [times, ...lines] = block.split('\n');
+    const [a, b] = times.split(',');
+    return `${assTime(a) || a} --> ${assTime(b) || b}\n${lines.join('\n')}`;
+  }).join('\n\n');
+
+  function toVtt(text, name) {
+    const t = text.replace(/^\uFEFF/, '');
+    if (/^WEBVTT/.test(t.trimStart())) return t;
+    if (/\.(ass|ssa)$/i.test(name) || /^\s*\[Script Info\]/i.test(t)) return assToVtt(t);
+    if (/\.sbv$/i.test(name) || /^\d+:\d\d:\d\d\.\d+,\d+:\d\d:\d\d\.\d+/m.test(t) && !/-->/.test(t)) return sbvToVtt(t);
+    return srtToVtt(t);
+  }
+
+  /* ---------- text encodings ---------- */
+  // Older subtitle files are often not UTF-8. Guess from the browser's language, or let the user pick.
+  const LANG_ENC = { ru: 'windows-1251', uk: 'windows-1251', bg: 'windows-1251', sr: 'windows-1251', ar: 'windows-1256', fa: 'windows-1256', ur: 'windows-1256',
+    el: 'windows-1253', he: 'windows-1255', tr: 'windows-1254', th: 'windows-874', vi: 'windows-1258', zh: 'gbk', 'zh-tw': 'big5', 'zh-hk': 'big5',
+    ja: 'shift_jis', ko: 'euc-kr', pl: 'windows-1250', cs: 'windows-1250', sk: 'windows-1250', hu: 'windows-1250', ro: 'windows-1250', hr: 'windows-1250', sl: 'windows-1250' };
+  function guessEncoding() {
+    const l = (navigator.language || 'en').toLowerCase();
+    return LANG_ENC[l] || LANG_ENC[l.split('-')[0]] || 'windows-1252';
+  }
+  const CANDIDATES = ['windows-1252', 'windows-1251', 'windows-1256', 'windows-1253', 'windows-1255', 'windows-1254',
+    'windows-1250', 'windows-874', 'windows-1258', 'gbk', 'big5', 'shift_jis', 'euc-kr'];
+  const SCRIPTS = [['Cyrillic', /\p{Script=Cyrillic}/u], ['Arabic', /\p{Script=Arabic}/u], ['Greek', /\p{Script=Greek}/u],
+    ['Hebrew', /\p{Script=Hebrew}/u], ['Thai', /\p{Script=Thai}/u], ['Hangul', /\p{Script=Hangul}/u],
+    ['Japanese', /[\p{Script=Hiragana}\p{Script=Katakana}]/u], ['Han', /\p{Script=Han}/u], ['Latin', /\p{Script=Latin}/u]];
+  const COMMON = Object.fromEntries(Object.entries({
+    Cyrillic: 'оеаинтсрвлкмдпу',
+    Greek: 'αοετινσκρπυμλη',
+    Arabic: 'اليمونهرتبعدفة',
+    Hebrew: 'יוהלמארתבנשעכ',
+    Thai: 'านรอกเงมยลดวท',
+    Han: '的一是不了人我在有他这中大来上国个到说们为子和你地出道也时年得就那要下以生会自着去之过家学对可她里后小么心多天而能好都然没日于起还发成事只作当想看文无开手十用主行方又如前所本见经头面公同三已老从动两长知民样现分将外但身些与高意进把法此实回二理点月明其种声全工己话儿者向情部正名定女问力机给等几很最间新什打便位因重被走电四第门相次东海口使教西再平真听世气信北少关并内加化由却代产入先山五太水万市眼体别处总才场师书比住员九笑性通目报立马命张活难神数件安表原车白应路期叫死常提感金何更反合放做系计或司利受光王果亲界及今京务制解各任至清物台象记边共风战这們個來說國為時對會過還後裡麼點開現當經學發無樣與進實種兩長問頭見電話字幕你好世界',
+    Japanese: 'のにはをたがでてとしれさいうかるすなこんっくまもよりらあおけ',
+    Hangul: '이다는의에하고가을지서요니습한기로사도시대리자를해인게어정아수나구일그있없세안막입',
+    Latin: 'éèàçêâôîûùëïüöäßñáíóúãõåøæœłśćźżęąčšžřěůőűğışţăđ',
+  }).map(([k, v]) => [k, new Set(v)]));
+  // How believable is this decoding? Wrong encodings give replacement characters, mixed scripts,
+  // stray symbols, or (for Cyrillic/Greek) far too many capital letters.
+  function plausibility(text) {
+    const sample = text.slice(0, 20000);
+    const bad = (sample.match(/\uFFFD/g) || []).length;
+    const letters = sample.match(/\p{L}/gu) || [];
+    const wide = letters.filter((c) => c.charCodeAt(0) > 127);
+    if (!wide.length) return bad ? 0 : 1;
+    const counts = {};
+    for (const c of wide) {
+      const sc = (SCRIPTS.find(([, re]) => re.test(c)) || ['Other'])[0];
+      counts[sc] = (counts[sc] || 0) + 1;
+    }
+    let [top, n] = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+    if (top === 'Japanese') n += counts.Han || 0;
+    // Real text is full of its language's most common letters; a wrong code page gives random ones.
+    const common = COMMON[top];
+    const base = (c) => (top === 'Greek' ? c.toLowerCase().normalize('NFD')[0] : c.toLowerCase());
+    const commonRatio = common ? wide.filter((c) => common.has(base(c))).length / wide.length : 0.2;
+    let score = (n / wide.length) * 0.4 + commonRatio;
+    // A word that mixes plain Latin letters with another script ("très" → "tr่s") is a sure sign of a wrong guess.
+    const words = sample.match(/\p{L}+/gu) || [];
+    const mixed = words.filter((w) => /[a-z]/i.test(w) && /[^\u0000-\u024F]/.test(w)).length;
+    score -= (mixed / Math.max(1, words.length)) * 3;
+    const symbols = (sample.match(/[\u0080-\u00BF\u02C0-\u02FF\u2020-\u203A]/g) || []).length;
+    score -= (symbols / wide.length) * 0.5 + (bad / Math.max(1, letters.length)) * 10;
+    if (top === 'Latin' && wide.length / letters.length > 0.3) score *= 0.3; // "Ã©Ã¨" style mojibake
+    if (top === 'Latin') score += 0.3; // accented Latin is the most common case of all
+    if (top === 'Cyrillic' || top === 'Greek') {
+      const upper = wide.filter((c) => c !== c.toLowerCase()).length;
+      if (upper / wide.length > 0.45) score *= 0.5;
+    }
+    return score;
+  }
+  let lastGuess = null;
+  function decode(buf, enc) {
+    const b = new Uint8Array(buf);
+    if (enc && enc !== 'auto') { try { return new TextDecoder(enc).decode(b); } catch { /* unknown label */ } }
+    if (b[0] === 0xff && b[1] === 0xfe) return new TextDecoder('utf-16le').decode(b);
+    if (b[0] === 0xfe && b[1] === 0xff) return new TextDecoder('utf-16be').decode(b);
+    try { return new TextDecoder('utf-8', { fatal: true }).decode(b); } catch { /* not UTF-8 */ }
+    const preferred = guessEncoding();
+    let best = null;
+    for (const label of [preferred, ...CANDIDATES.filter((c) => c !== preferred)]) {
+      let text;
+      try { text = new TextDecoder(label).decode(b); } catch { continue; }
+      const score = plausibility(text);
+      if (!best || score > best.score + 0.02) best = { label, text, score };
+    }
+    lastGuess = best.label;
+    return best.text;
+  }
+
+  const sources = new WeakMap(); // <track> -> original File, so it can be re-decoded
+  async function loadFile(file, replace) {
     if (!Nova.current()) { osd('Open a video first, then add subtitles'); return; }
-    let text = await file.text();
-    if (!/^\uFEFF?WEBVTT/.test(text.trimStart())) text = srtToVtt(text);
+    const text = toVtt(decode(await file.arrayBuffer(), ui.subEncoding.value), file.name);
+    if (!/-->/.test(text)) { osd('No subtitles found in that file'); return; }
+    const guessed = lastGuess; lastGuess = null;
+    if (replace) { const i = ours.indexOf(replace); if (i >= 0) ours.splice(i, 1); if (active === replace.track) select(null); URL.revokeObjectURL(replace.src); replace.remove(); }
     const track = document.createElement('track');
+    sources.set(track, file);
     track.kind = 'subtitles';
-    track.label = file.name.replace(/\.(srt|vtt)$/i, '');
-    const lang = file.name.match(/[._-]([a-z]{2,3})\.(srt|vtt)$/i);
+    track.label = file.name.replace(/\.(srt|vtt|ass|ssa|sbv)$/i, '').replace(/\.([a-z]{2,3})$/i, '');
+    const lang = file.name.match(/[._-]([a-z]{2,3})\.(srt|vtt|ass|ssa|sbv)$/i);
     track.srclang = lang ? lang[1].toLowerCase() : 'und';
     track.src = URL.createObjectURL(new Blob([text], { type: 'text/vtt' }));
     video.appendChild(track);
     ours.push(track);
     track.addEventListener('load', () => { applyOffset(); draw(); }, { once: true });
     select(track.track);
-    osd('Subtitles: ' + track.label);
+    const encName = guessed && [...ui.subEncoding.options].find((o) => o.value === guessed)?.text;
+    osd('Subtitles: ' + track.label + (encName ? ` · ${encName}` : ''), encName ? 2500 : 1000);
   }
+  // Garbled letters? Re-read the active subtitle file with another encoding.
+  ui.subEncoding.addEventListener('change', () => {
+    const el = ours.find((t) => t.track === active);
+    if (el && sources.get(el)) loadFile(sources.get(el), el);
+  });
 
-  on('subtitlefile', loadFile);
+  on('subtitlefile', (f) => loadFile(f));
   ui.subInput.addEventListener('change', () => { if (ui.subInput.files[0]) loadFile(ui.subInput.files[0]); ui.subInput.value = ''; });
   ui.subLoadBtn.addEventListener('click', () => ui.subInput.click());
 

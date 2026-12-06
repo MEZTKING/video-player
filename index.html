@@ -10,17 +10,22 @@
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <link rel="stylesheet" href="style.css" />
+  <script>
+    // Browsers older than ~2021 can't run NovaPlayer: tell the visitor instead of showing a broken page.
+    (function () { try { new Function('var a = {}; a.b ??= 1; a?.c; class X { #p = 1 }'); } catch (e) { document.documentElement.className += ' too-old'; } })();
+  </script>
 </head>
 <body>
+  <div class="old-browser">Your browser is too old to run NovaPlayer. Please update it, or use a current version of Chrome, Edge, Firefox or Safari.</div>
   <header class="topbar">
     <div class="brand">▶ NovaPlayer</div>
     <form id="urlForm" class="url-form">
-      <input id="urlInput" type="url" placeholder="Paste a video or stream URL (mp4, webm, m3u8, mpd)…" />
+      <input id="urlInput" type="url" placeholder="Paste a video or stream link (mp4, mkv, webm, m3u8, mpd…)" />
       <button type="submit">Load URL</button>
     </form>
     <button id="openBtn" class="btn-file" type="button">Open files</button>
-    <input id="fileInput" type="file" accept="video/*,audio/*,.mkv,.srt,.vtt" multiple hidden />
-    <input id="subInput" type="file" accept=".vtt,.srt" hidden />
+    <input id="fileInput" type="file" accept="video/*,audio/*,.mkv,.mk3d,.mp4,.m4v,.webm,.ogv,.ogm,.mov,.qt,.avi,.divx,.wmv,.asf,.flv,.f4v,.ts,.m2ts,.mts,.m2t,.3gp,.3g2,.mpg,.mpeg,.vob,.rm,.rmvb,.dv,.mxf,.wtv,.mp3,.m4a,.aac,.ac3,.dts,.wav,.ogg,.opus,.flac,.wma,.ape,.mka,.aiff,.srt,.vtt,.ass,.ssa,.sbv" multiple hidden />
+    <input id="subInput" type="file" accept=".srt,.vtt,.ass,.ssa,.sbv" hidden />
   </header>
 
   <main class="layout" id="layout">
@@ -39,6 +44,20 @@
       <div class="osd" id="osd"></div>
       <div class="big-play" id="bigPlay">▶</div>
       <div class="rec-badge" id="recBadge">● REC</div>
+
+      <div class="compat-banner" id="compatBanner" hidden>
+        <div class="cb-row">
+          <span id="compatText"></span>
+          <button id="compatClose" title="Dismiss">✕</button>
+        </div>
+        <div class="cb-row">
+          <button id="compatGo" class="primary">Convert &amp; play</button>
+          <button id="compatMore">Details</button>
+          <button id="compatCancel" hidden>Cancel</button>
+        </div>
+        <div class="progressbar" id="compatBar" hidden><div></div></div>
+        <div id="compatText2" class="small cb-status"></div>
+      </div>
 
       <div class="controls" id="controls">
         <div class="progress" id="progress">
@@ -128,6 +147,7 @@
         <button data-tab="subs">Subtitles</button>
         <button data-tab="audio">Audio</button>
         <button data-tab="party">Together</button>
+        <button data-tab="formats">Formats</button>
         <button data-tab="tools">Tools</button>
       </nav>
 
@@ -188,10 +208,30 @@
       <section class="pane" data-pane="subs">
         <div class="form">
           <div class="btn-row">
-            <button id="subLoadBtn">Load .srt / .vtt</button>
+            <button id="subLoadBtn">Load subtitles</button>
             <button id="subToggleBtn">Toggle (C)</button>
           </div>
           <label>Track <select id="subTrack"><option value="">None</option></select></label>
+          <label>Text encoding
+            <select id="subEncoding">
+              <option value="auto">Auto-detect</option>
+              <option value="utf-8">Unicode (UTF-8)</option>
+              <option value="windows-1252">Western (Windows-1252)</option>
+              <option value="windows-1250">Central European (1250)</option>
+              <option value="windows-1251">Cyrillic (1251)</option>
+              <option value="windows-1253">Greek (1253)</option>
+              <option value="windows-1254">Turkish (1254)</option>
+              <option value="windows-1255">Hebrew (1255)</option>
+              <option value="windows-1256">Arabic (1256)</option>
+              <option value="windows-874">Thai (874)</option>
+              <option value="windows-1258">Vietnamese (1258)</option>
+              <option value="gbk">Chinese Simplified (GBK)</option>
+              <option value="big5">Chinese Traditional (Big5)</option>
+              <option value="shift_jis">Japanese (Shift_JIS)</option>
+              <option value="euc-kr">Korean (EUC-KR)</option>
+              <option value="iso-8859-15">Latin-9 (ISO-8859-15)</option>
+            </select>
+          </label>
           <label>Size <input id="subSize" type="range" min="50" max="250" step="5" value="100" /><output id="subSizeOut">100%</output></label>
           <label>Text colour <input id="subColor" type="color" value="#ffffff" /></label>
           <label>Background <input id="subBg" type="range" min="0" max="1" step="0.05" value="0.65" /><output id="subBgOut">65%</output></label>
@@ -210,7 +250,7 @@
             <output id="subOffsetOut">0.0s</output>
             <button id="subLater" title="Later (X)">+0.1s</button>
           </div>
-          <p class="muted small">Subtitles appear too early? Press <kbd>X</kbd>. Too late? Press <kbd>Z</kbd>.</p>
+          <p class="muted small">Supports SRT, VTT, ASS/SSA and SBV. Subtitles appear too early? Press <kbd>X</kbd>. Too late? Press <kbd>Z</kbd>. Strange letters? Change the text encoding. Subtitles inside MKV/MP4 files: <b>Formats → Extract subtitles</b>.</p>
           <button id="subReset" class="wide">Reset subtitle style</button>
         </div>
       </section>
@@ -255,6 +295,43 @@
           <input id="partyMsg" placeholder="Say something…" autocomplete="off" maxlength="300" />
           <button type="submit">Send</button>
         </form>
+      </section>
+
+      <!-- Formats / compatibility -->
+      <section class="pane" data-pane="formats">
+        <div class="form">
+          <h3>This file</h3>
+          <div id="fileInfo" class="file-info small"><span class="muted">Open a video first.</span></div>
+          <div class="btn-row">
+            <button id="scanBtn">🔍 Scan file</button>
+            <button id="extractSubsBtn">💬 Extract subtitles</button>
+          </div>
+          <label id="audioPickRow" hidden>Audio track <select id="audioPick"></select></label>
+          <label>Picture conversion
+            <select id="convQuality">
+              <option value="fast">Faster (720p)</option>
+              <option value="original">Original resolution</option>
+            </select>
+          </label>
+          <label>Convert
+            <select id="convRange">
+              <option value="all">Whole file</option>
+              <option value="600">10 min from here</option>
+              <option value="1800">30 min from here</option>
+            </select>
+          </label>
+          <div class="btn-row">
+            <button id="convertBtn" class="primary">Convert &amp; play</button>
+            <button id="originalBtn" hidden>Play original</button>
+            <button id="saveConvBtn" hidden>⬇ Save converted file</button>
+          </div>
+          <div class="progressbar" id="convProgress" hidden><div></div></div>
+          <div class="conv-status"><span id="convStatus" class="muted small"></span><button id="convCancel" hidden>Cancel</button></div>
+          <label class="check"><input type="checkbox" id="autoConvert" checked /> Convert automatically when a file won't play</label>
+          <p class="muted small">Conversion happens on this device — nothing is uploaded. The converter (≈32 MB) downloads the first time it's needed, then works offline. Repackaging or fixing sound takes seconds; converting the picture is slower.</p>
+          <h3>What this browser can play</h3>
+          <div id="codecTable" class="codec-table small"></div>
+        </div>
       </section>
 
       <!-- Tools -->
@@ -335,6 +412,7 @@
   <script src="js/together.js"></script>
   <script src="js/theme.js"></script>
   <script src="js/pwa.js"></script>
+  <script src="js/compat.js"></script>
   <script>Nova.start();</script>
 </body>
 </html>

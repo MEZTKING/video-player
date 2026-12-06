@@ -44,6 +44,7 @@
         li.querySelector('.mthumb').appendChild(img);
       }
       const name = li.querySelector('.name');
+      if (name.contentEditable !== 'plaintext-only') name.contentEditable = 'true'; // older Firefox/Safari
       name.textContent = m.label;
       name.addEventListener('click', (e) => e.stopPropagation());
       name.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); name.blur(); } });
