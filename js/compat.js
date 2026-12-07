@@ -63,7 +63,11 @@
   const label = (c) => NAMES[c] || (c || '?').toUpperCase();
   const lang = (s) => { const l = s.tags?.language; return l && l !== 'und' ? (LANGS[l] || l.toUpperCase()) : ''; };
 
+  // Filled in the first time the Formats tab is opened: it asks the browser about ~30 formats.
+  let codecTableDone = false;
   function renderCodecTable() {
+    if (codecTableDone) return;
+    codecTableDone = true;
     const rows = [
       ['Video', ['h264', 'hevc', 'vp9', 'av1', 'vp8', 'theora']],
       ['Audio', ['aac', 'mp3', 'opus', 'flac', 'vorbis', 'ac3', 'eac3', 'alac']],
@@ -74,7 +78,7 @@
       `<div class="ct-title">Streaming</div><span class="${hls ? 'yes' : 'no'}">${hls ? '✓' : '✗'} HLS &amp; DASH</span>` +
       `<p class="muted small">Anything marked ✗, and formats like AVI, WMV, FLV, DTS or TrueHD, is converted automatically when you play it.</p>`;
   }
-  renderCodecTable();
+  on('tab', (name) => { if (name === 'formats') renderCodecTable(); });
 
   /* ================= FFmpeg engine ================= */
   let engineP = null;
@@ -113,7 +117,12 @@
       setStatus('Starting the converter…', 1);
       const inst = new FFmpeg();
       inst.on('log', ({ message }) => { logs.push(message); if (logs.length > 300) logs.shift(); });
-      await inst.load({ coreURL, wasmURL });
+      try { await inst.load({ coreURL, wasmURL }); }
+      finally {
+        // The converter now runs from its own compiled copy: release the 32 MB download held behind these addresses.
+        URL.revokeObjectURL(coreURL);
+        URL.revokeObjectURL(wasmURL);
+      }
       ff = inst;
       return inst;
     })().catch((err) => {
@@ -464,6 +473,8 @@
   });
   on('itemremoved', (item) => {
     if (item.convertedSrc) URL.revokeObjectURL(item.convertedSrc);
+    // While the converted copy was playing, the opened file itself was kept under originalSrc: release it too.
+    if (item.type === 'file' && item.originalSrc && item.originalSrc !== item.src) URL.revokeObjectURL(item.originalSrc);
     infoCache.delete(item.key);
     if (mounted?.key === item.key) mounted.key = null; // still mounted: remount on next use
   });

@@ -37,6 +37,29 @@ self.addEventListener('message', (e) => {
   if (e.data?.type === 'GET_VERSION') e.source?.postMessage({ type: 'VERSION', version: VERSION });
 });
 
+// Videos, audio, stream segments and subtitles are never kept, wherever they are served from.
+const MEDIA = /\.(mp4|m4v|m4s|m4a|webm|mkv|mov|avi|wmv|flv|ts|m2ts|mpg|mpeg|3gp|ogv|mp3|aac|ac3|flac|wav|ogg|opus|m3u8|mpd|srt|vtt|ass|ssa|sbv)$/i;
+const isMedia = (url, res) => MEDIA.test(url.pathname) || /^(video|audio)\//.test(res.headers.get('content-type') || '');
+
+let appCache = null, libCache = null;
+const openApp = () => appCache || (appCache = caches.open(CACHE));
+const openLibs = () => libCache || (libCache = caches.open(LIB_CACHE));
+
+// Same file as the saved copy? Then there is nothing to write (most page loads change nothing).
+const unchanged = (old, res) => {
+  const tag = res.headers.get('etag'), mod = res.headers.get('last-modified');
+  return !!(tag || mod) && tag === old.headers.get('etag') && mod === old.headers.get('last-modified') &&
+    res.headers.get('content-length') === old.headers.get('content-length');
+};
+async function remember(req, copy) {
+  try {
+    const cache = await openApp();
+    const old = await cache.match(req);
+    if (old && unchanged(old, copy)) { if (copy.body) copy.body.cancel().catch(() => {}); return; }
+    await cache.put(req, copy);
+  } catch { /* storage full or unavailable: the app still works online */ }
+}
+
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET' || req.headers.has('range')) return;
@@ -49,22 +72,23 @@ self.addEventListener('fetch', (e) => {
   // Pinned libraries: cache first, since their URLs never change.
   e.respondWith((async () => {
     if (!sameOrigin) {
-      const libs = await caches.open(LIB_CACHE);
+      const libs = await openLibs();
       const hit = await libs.match(req);
       if (hit) return hit;
       const res = await fetch(req);
-      if (res.ok) libs.put(req, res.clone());
+      if (res.ok) e.waitUntil(libs.put(req, res.clone()).catch(() => {}));
       return res;
     }
-    const cache = await caches.open(CACHE);
     try {
       // Revalidate with the server so a new release is picked up immediately, not after the HTTP cache expires.
       const res = req.mode === 'navigate'
         ? await fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' })
         : await fetch(req, { cache: 'no-cache' });
-      if (res.ok && !/\.(mp4|webm|mkv|mov|m4v|mp3)$/i.test(url.pathname)) cache.put(req, res.clone());
+      // The page gets its answer straight away; the saved copy is refreshed afterwards, and only if it changed.
+      if (res.ok && !isMedia(url, res)) e.waitUntil(remember(req, res.clone()));
       return res;
     } catch {
+      const cache = await openApp();
       return (await cache.match(req, { ignoreSearch: true })) || (await cache.match('index.html'));
     }
   })());

@@ -7,8 +7,7 @@
   const player = $('player');
   const layout = $('layout');
 
-  // ui.someId → the element with that id. Looked up once, then remembered (the app's elements are never replaced).
-  const ui = new Proxy({}, { get: (cache, id) => cache[id] || (cache[id] = $(id)) });
+  const ui = new Proxy({}, { get: (_, id) => $(id) });
 
   /* ---------- small utilities ---------- */
   const store = {
