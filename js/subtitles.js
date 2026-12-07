@@ -267,11 +267,20 @@
   const defaults = { size: 100, color: '#ffffff', bg: 0.65, font: 'system-ui, sans-serif', shadow: true };
   let style = { ...defaults, ...store.get('subStyle', {}) };
 
+  // Size follows the video's height (like TV subtitles), scaled by the user's setting.
+  // Runs whenever the player is resized, so it only writes when the result changes.
+  let playerHeight = 0, shownSize = '', shownIdleY = '';
+  function applySize() {
+    const h = playerHeight || 360;
+    const size = Math.max(12, Math.round(Math.round(h) * 0.042 * style.size / 100)) + 'px';
+    if (size !== shownSize) { shownSize = size; overlay.style.setProperty('--sub-size', size); }
+    // Where the text rests (5% above the bottom edge) once the controls have faded out; see .sub-overlay in style.css.
+    const idleY = (h * 0.05).toFixed(2) + 'px';
+    if (idleY !== shownIdleY) { shownIdleY = idleY; overlay.style.setProperty('--sub-idle-bottom', idleY); }
+  }
   function applyStyle() {
-    // Size follows the video's height (like TV subtitles), scaled by the user's setting.
-    const px = Math.max(12, Math.round((player.clientHeight || 360) * 0.042 * style.size / 100));
+    applySize();
     const s = overlay.style;
-    s.setProperty('--sub-size', px + 'px');
     s.setProperty('--sub-color', style.color);
     s.setProperty('--sub-bg', `rgba(0,0,0,${style.bg})`);
     s.setProperty('--sub-font', style.font);
@@ -298,7 +307,11 @@
     osd('Subtitle style reset');
   });
 
-  new ResizeObserver(applyStyle).observe(player);
+  // The observer reports the player's height after layout, so reading it never forces an extra layout pass.
+  new ResizeObserver((entries) => {
+    playerHeight = entries[entries.length - 1].contentRect.height;
+    applySize();
+  }).observe(player);
   applyStyle();
   updateOffsetUI();
 })();

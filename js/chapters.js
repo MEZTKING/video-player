@@ -15,11 +15,17 @@
     return cur;
   }
 
-  function render() {
+  // Markers on the seek bar depend on the video's length; the list in the side panel does not.
+  let shownMarks = '';
+  function renderMarks() {
     const d = video.duration;
-    ui.chapterMarks.innerHTML = isFinite(d) && d > 0
+    const html = isFinite(d) && d > 0
       ? chapters.filter((c) => c.t > 0).map((c) => `<i style="left:${(c.t / d) * 100}%"></i>`).join('')
       : '';
+    if (html !== shownMarks) { shownMarks = html; ui.chapterMarks.innerHTML = html; }
+  }
+  function render() {
+    renderMarks();
     const list = ui.chapterList;
     list.innerHTML = '';
     const cur = currentChapter();
@@ -142,7 +148,7 @@
 
   /* ---------- lifecycle ---------- */
   on('itemchange', () => { const k = key(); chapters = k ? store.get(k, []) : []; lastLabel = null; render(); });
-  on('duration', render);
+  on('duration', () => { renderMarks(); updateLabel(); });
   video.addEventListener('timeupdate', updateLabel);
 
   // Chapters embedded in WebVTT tracks (kind="chapters") are picked up automatically.

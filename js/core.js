@@ -7,12 +7,19 @@
   const player = $('player');
   const layout = $('layout');
 
-  const ui = new Proxy({}, { get: (_, id) => $(id) });
+  // ui.someId → the element with that id. Looked up once, then remembered (the app's elements are never replaced).
+  const ui = new Proxy({}, { get: (cache, id) => cache[id] || (cache[id] = $(id)) });
 
   /* ---------- small utilities ---------- */
   const store = {
     get(k, d) { try { const v = localStorage.getItem('nova:' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
-    set(k, v) { try { localStorage.setItem('nova:' + k, JSON.stringify(v)); } catch { /* quota or blocked */ } },
+    set(k, v) {
+      try {
+        // Skip the write (and the disk work behind it) when nothing changed.
+        const key = 'nova:' + k, s = JSON.stringify(v);
+        if (localStorage.getItem(key) !== s) localStorage.setItem(key, s);
+      } catch { /* quota or blocked */ }
+    },
     del(k) { try { localStorage.removeItem('nova:' + k); } catch { /* ignore */ } },
   };
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -82,17 +89,19 @@
 
   function addFiles(fileList, handlesPromise) {
     const added = [];
+    const byKey = new Map(playlist.map((i) => [i.key, i]));
     for (const f of fileList) {
       if (/\.(srt|vtt|ass|ssa|sbv)$/i.test(f.name)) { emit('subtitlefile', f); continue; }
       if (!isMedia(f)) continue;
       const key = 'f:' + f.name + ':' + f.size;
-      let item = playlist.find((i) => i.key === key);
+      let item = byKey.get(key);
       if (item) {
         if (!item.src) item.src = URL.createObjectURL(f);
         item.missing = false;
       } else {
         item = { name: f.name, src: URL.createObjectURL(f), key, type: 'file' };
         playlist.push(item);
+        byKey.set(key, item);
       }
       added.push({ item, file: f });
     }
@@ -107,16 +116,18 @@
 
   function addUrls(entries, play = true) {
     let first = null;
+    const byKey = new Map(playlist.map((i) => [i.key, i]));
     for (const e of entries) {
       let name = e.name;
       if (!name) {
         try { name = decodeURIComponent(new URL(e.src).pathname.split('/').pop()) || e.src; } catch { continue; }
       }
       const key = 'u:' + e.src;
-      let item = playlist.find((i) => i.key === key);
+      let item = byKey.get(key);
       if (!item) {
         item = { name, src: e.src, key, type: 'url' };
         playlist.push(item);
+        byKey.set(key, item);
       }
       first ||= item;
     }
@@ -126,37 +137,83 @@
     return first;
   }
 
+  // The list is updated in place: each item keeps its row, only what changed is touched, and clicks and
+  // drags are handled by one set of listeners on the list. Large playlists stay fast this way.
+  const rows = new WeakMap();   // item -> <li>
+  const rowItems = new WeakMap(); // <li> -> item
+  const rowTemplate = document.createElement('template');
+  rowTemplate.innerHTML = '<li draggable="true"><span class="idx"></span><span class="name"></span><span class="dur"></span><button class="rm" title="Remove">✕</button></li>';
+
+  function syncRow(li, item, i) {
+    const st = li._st;
+    const cur = i === index;
+    const playable = !!(item.src || item.type === 'url');
+    if (st.cur !== cur || st.playable !== playable) li.className = (cur ? 'current ' : '') + (playable ? '' : 'missing');
+    if (st.i !== i || st.cur !== cur) st.idxEl.textContent = cur ? '▶' : i + 1;
+    if (st.name !== item.name || st.playable !== playable) {
+      if (st.name !== item.name) st.nameEl.textContent = item.name;
+      st.nameEl.title = playable ? item.name : item.name + ' — click to re-open this file';
+    }
+    const stream = item.stream || '';
+    if (st.stream !== stream) {
+      if (stream && !st.tagEl) { st.tagEl = document.createElement('span'); st.tagEl.className = 'tag'; li.insertBefore(st.tagEl, st.durEl); }
+      if (stream) st.tagEl.textContent = stream.toUpperCase();
+      else if (st.tagEl) { st.tagEl.remove(); st.tagEl = null; }
+    }
+    const dur = item.duration && isFinite(item.duration) ? fmt(item.duration) : '';
+    if (st.dur !== dur) st.durEl.textContent = dur;
+    st.i = i; st.cur = cur; st.playable = playable; st.name = item.name; st.stream = stream; st.dur = dur;
+  }
+
   function render() {
     const list = ui.plList;
-    list.innerHTML = '';
-    playlist.forEach((item, i) => {
-      const li = document.createElement('li');
-      li.draggable = true;
-      li.className = (i === index ? 'current ' : '') + (item.src || item.type === 'url' ? '' : 'missing');
-      const badge = item.stream ? `<span class="tag">${item.stream.toUpperCase()}</span>` : '';
-      li.innerHTML = `<span class="idx">${i === index ? '▶' : i + 1}</span>
-        <span class="name"></span>${badge}<span class="dur">${item.duration && isFinite(item.duration) ? fmt(item.duration) : ''}</span>
-        <button class="rm" title="Remove">✕</button>`;
-      const nameEl = li.querySelector('.name');
-      nameEl.textContent = item.name;
-      nameEl.title = item.src || item.type === 'url' ? item.name : item.name + ' — click to re-open this file';
-      li.addEventListener('click', (e) => {
-        if (e.target.classList.contains('rm')) { remove(i); return; }
-        load(i, true);
-      });
-      li.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/x-nova-index', String(i)); });
-      li.addEventListener('dragover', (e) => { e.preventDefault(); li.classList.add('drag-over'); });
-      li.addEventListener('dragleave', () => li.classList.remove('drag-over'));
-      li.addEventListener('drop', (e) => {
-        li.classList.remove('drag-over');
-        const from = e.dataTransfer.getData('text/x-nova-index');
-        if (from === '') return;
-        e.preventDefault(); e.stopPropagation();
-        move(Number(from), i);
-      });
-      list.appendChild(li);
-    });
+    let node = list.firstElementChild;
+    for (let i = 0; i < playlist.length; i++) {
+      const item = playlist[i];
+      let li = rows.get(item);
+      if (!li) {
+        li = rowTemplate.content.firstChild.cloneNode(true);
+        li._st = { idxEl: li.children[0], nameEl: li.children[1], durEl: li.children[2], tagEl: null, stream: '', dur: '' };
+        rows.set(item, li);
+        rowItems.set(li, item);
+      }
+      syncRow(li, item, i);
+      if (li === node) { node = node.nextElementSibling; continue; }
+      // A row that was removed or dragged away sits where this one belongs: set it aside
+      // (it is put back in its new place, or dropped, further down) instead of shifting every row after it.
+      if (node && node.nextElementSibling === li) { list.appendChild(node); node = li.nextElementSibling; continue; }
+      list.insertBefore(li, node);
+    }
+    while (node) { const gone = node; node = node.nextElementSibling; gone.remove(); }
   }
+
+  const rowOf = (e) => {
+    const t = e.target.nodeType === 1 ? e.target : e.target.parentElement;
+    const li = t && t.closest('li');
+    return li && li.parentElement === ui.plList ? li : null;
+  };
+  const rowIndex = (li) => playlist.indexOf(rowItems.get(li));
+  ui.plList.addEventListener('click', (e) => {
+    const li = rowOf(e);
+    const i = li ? rowIndex(li) : -1;
+    if (i < 0) return;
+    if (e.target.classList.contains('rm')) { remove(i); return; }
+    load(i, true);
+  });
+  ui.plList.addEventListener('dragstart', (e) => { const li = rowOf(e); if (li) e.dataTransfer.setData('text/x-nova-index', String(rowIndex(li))); });
+  ui.plList.addEventListener('dragover', (e) => { const li = rowOf(e); if (li) { e.preventDefault(); li.classList.add('drag-over'); } });
+  ui.plList.addEventListener('dragleave', (e) => { const li = rowOf(e); if (li) li.classList.remove('drag-over'); });
+  ui.plList.addEventListener('dragend', () => { for (const li of ui.plList.querySelectorAll('.drag-over')) li.classList.remove('drag-over'); });
+  ui.plList.addEventListener('drop', (e) => {
+    const li = rowOf(e);
+    if (!li) return;
+    li.classList.remove('drag-over');
+    const from = e.dataTransfer.getData('text/x-nova-index');
+    const to = rowIndex(li);
+    if (from === '' || to < 0) return;
+    e.preventDefault(); e.stopPropagation();
+    move(Number(from), to);
+  });
 
   function move(from, to) {
     if (from === to) return;
@@ -172,7 +229,7 @@
     emit('beforeload', null);
     video.removeAttribute('src');
     video.load();
-    previewVideo.removeAttribute('src');
+    setPreviewSource(null);
     player.classList.remove('has-video');
     document.title = 'NovaPlayer — Video Player';
   }
@@ -251,8 +308,7 @@
     }
     if (!handled) video.src = item.src;
 
-    if (item.stream) previewVideo.removeAttribute('src');
-    else previewVideo.src = item.src;
+    setPreviewSource(item.stream ? null : item.src);
 
     video.addEventListener('loadedmetadata', () => {
       if (token !== loadToken) return;
@@ -316,51 +372,91 @@
     osd((s > 0 ? '+' : '') + s + 's');
   };
 
+  // Called several times a second while playing: only touch the page when a value really changed.
+  let shownPct = -1, shownTime = '', shownBuffered = -1;
   function updateProgress() {
     const d = video.duration;
-    const pct = seekable() ? (video.currentTime / d) * 100 : 0;
-    ui.played.style.width = pct + '%';
-    ui.thumb.style.left = pct + '%';
-    ui.current.textContent = fmt(video.currentTime);
-    if (video.buffered.length && seekable()) {
-      ui.buffered.style.width = (video.buffered.end(video.buffered.length - 1) / d) * 100 + '%';
+    const ok = seekable();
+    const pct = ok ? (video.currentTime / d) * 100 : 0;
+    if (pct !== shownPct) {
+      shownPct = pct;
+      ui.played.style.width = pct + '%';
+      ui.thumb.style.left = pct + '%';
+    }
+    const time = fmt(video.currentTime);
+    if (time !== shownTime) { shownTime = time; ui.current.textContent = time; }
+    if (ok && video.buffered.length) {
+      const buf = (video.buffered.end(video.buffered.length - 1) / d) * 100;
+      if (buf !== shownBuffered) { shownBuffered = buf; ui.buffered.style.width = buf + '%'; }
     }
   }
 
+  // The bar's position is measured once per hover or drag (and again if the layout changes),
+  // not on every pointer move.
+  let barRect = null;
+  const forgetBarRect = () => { barRect = null; };
+  if (window.ResizeObserver) new ResizeObserver(forgetBarRect).observe(ui.progress);
+  window.addEventListener('resize', forgetBarRect);
+  window.addEventListener('scroll', forgetBarRect, { passive: true, capture: true });
   const posToTime = (clientX) => {
-    const r = ui.progress.getBoundingClientRect();
+    const r = barRect || (barRect = ui.progress.getBoundingClientRect());
     const ratio = clamp((clientX - r.left) / r.width, 0, 1);
     return { ratio, time: ratio * (video.duration || 0) };
   };
 
   let scrubbing = false;
+  ui.progress.addEventListener('pointerenter', forgetBarRect);
   ui.progress.addEventListener('pointerdown', (e) => {
     if (!seekable()) return;
     scrubbing = true;
+    forgetBarRect();
     ui.progress.setPointerCapture(e.pointerId);
     seekTo(posToTime(e.clientX).time);
   });
+  let shownPreviewLeft = '', shownPreviewTime = '', shownPreviewLabel = '';
   ui.progress.addEventListener('pointermove', (e) => {
     if (!seekable()) return;
     const { ratio, time } = posToTime(e.clientX);
-    ui.preview.style.left = clamp(ratio * 100, 9, 91) + '%';
-    ui.previewTime.textContent = fmt(time);
-    ui.previewLabel.textContent = previewLabelers.map((f) => f(time)).filter(Boolean).join(' · ');
+    const left = clamp(ratio * 100, 9, 91) + '%';
+    if (left !== shownPreviewLeft) { shownPreviewLeft = left; ui.preview.style.left = left; }
+    const stamp = fmt(time);
+    if (stamp !== shownPreviewTime) { shownPreviewTime = stamp; ui.previewTime.textContent = stamp; }
+    const text = previewLabelers.map((f) => f(time)).filter(Boolean).join(' · ');
+    if (text !== shownPreviewLabel) { shownPreviewLabel = text; ui.previewLabel.textContent = text; }
     requestPreview(time);
     if (scrubbing) seekTo(time);
   });
   ui.progress.addEventListener('pointerup', () => { scrubbing = false; });
 
   // Hover thumbnails: a hidden second <video> seeks to the hovered time and draws into a canvas.
+  // It only opens the video the first time the seek bar is used, so a video that is simply watched
+  // is not loaded (and buffered) twice.
   const previewVideo = document.createElement('video');
   previewVideo.muted = true;
   previewVideo.preload = 'auto';
   const pctx = ui.previewCanvas.getContext('2d');
+  let previewSrc = null;       // what the preview should show, or null (streams, nothing loaded)
+  let previewAttached = false; // whether previewVideo has been given previewSrc yet
   let pendingPreview = null, previewBusy = false;
+  function setPreviewSource(src) {
+    previewSrc = src || null;
+    pendingPreview = null; previewBusy = false;
+    if (previewAttached) {
+      previewAttached = false;
+      previewVideo.removeAttribute('src');
+      previewVideo.load(); // let go of the previous video's decoder and buffers
+    }
+  }
   function requestPreview(t) {
-    if (!previewVideo.getAttribute('src')) { ui.previewCanvas.hidden = true; return; }
+    if (!previewSrc) { ui.previewCanvas.hidden = true; return; }
     ui.previewCanvas.hidden = false;
     pendingPreview = t;
+    if (!previewAttached) {
+      previewAttached = true;
+      previewBusy = true; // the first frame is drawn once the video has opened
+      previewVideo.src = previewSrc;
+      return;
+    }
     if (!previewBusy) runPreview();
   }
   function runPreview() {
@@ -369,6 +465,7 @@
     const t = pendingPreview; pendingPreview = null;
     previewVideo.currentTime = t;
   }
+  previewVideo.addEventListener('loadeddata', runPreview);
   previewVideo.addEventListener('seeked', () => {
     try { pctx.drawImage(previewVideo, 0, 0, 160, 90); } catch { /* not ready */ }
     runPreview();
@@ -516,13 +613,20 @@
   ui.tabs.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) showTab(b.dataset.tab); });
 
   /* ---------- auto-hide controls ---------- */
-  let idleTimer;
+  // One timer that re-arms itself, instead of cancelling and creating a timer on every mouse move.
+  const IDLE_MS = 2500;
+  let idleTimer = 0, lastWake = 0;
+  function goIdle() {
+    idleTimer = 0;
+    const left = IDLE_MS - (performance.now() - lastWake);
+    if (left > 1) { idleTimer = setTimeout(goIdle, left); return; }
+    if (!video.paused && !ui.settingsMenu.classList.contains('open')) player.classList.add('idle', 'hide-cursor');
+  }
   function wake() {
-    player.classList.remove('idle', 'hide-cursor');
-    clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => {
-      if (!video.paused && !ui.settingsMenu.classList.contains('open')) player.classList.add('idle', 'hide-cursor');
-    }, 2500);
+    lastWake = performance.now();
+    const cl = player.classList;
+    if (cl.contains('idle') || cl.contains('hide-cursor')) cl.remove('idle', 'hide-cursor');
+    if (!idleTimer) idleTimer = setTimeout(goIdle, IDLE_MS);
   }
   player.addEventListener('mousemove', wake);
   player.addEventListener('touchstart', wake, { passive: true });
