@@ -2,6 +2,19 @@
 
 All notable changes to NovaPlayer. New entries are added by `node tools/release.mjs`.
 
+## 3.2.0 — 2026-12-07
+
+- Much faster with big playlists: opening, adding, removing and switching videos is several times quicker, and the app uses less memory
+- GIF export is about twice as fast
+- Opening a video and its subtitle file together now always puts the subtitles on that video
+- Switching videos quickly no longer lets the previous one keep playing or end up on screen
+- The converter: Cancel now really stops it, it no longer converts the wrong file, and files that are only audio are no longer converted by mistake. A video whose picture your browser can't show gets a “Fix picture” button
+- Watch together: smoother syncing without jumping back and forth, and better protection against bad messages from other people
+- Arrow keys now move a slider when it is selected, instead of seeking
+- More subtitle files load correctly, and a broken one shows a message instead of failing silently
+- Saving clips is more reliable, and audio effects explain when they can't work on a link from another website
+- Offline mode keeps the streaming and watch-together add-ons, and no longer touches other websites' saved data
+
 ## 3.1.0 — 2026-12-06
 
 - In-app updater: NovaPlayer tells you when a new version is out and updates in one click, keeping your place in the video

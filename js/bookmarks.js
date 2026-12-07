@@ -25,11 +25,17 @@
     osd('🔖 Bookmarked ' + fmt(t));
   }
 
-  function render() {
+  // Markers on the seek bar depend on the video's length; the list (with its thumbnails) does not.
+  let shownMarks = '';
+  function renderMarks() {
     const d = video.duration;
-    ui.bookmarkMarks.innerHTML = isFinite(d) && d > 0
+    const html = isFinite(d) && d > 0
       ? marks.map((m) => `<i style="left:${(m.t / d) * 100}%"></i>`).join('')
       : '';
+    if (html !== shownMarks) { shownMarks = html; ui.bookmarkMarks.innerHTML = html; }
+  }
+  function render() {
+    renderMarks();
     const list = ui.bookmarkList;
     list.innerHTML = '';
     marks.forEach((m, i) => {
@@ -72,5 +78,5 @@
   });
 
   on('itemchange', () => { const k = key(); marks = k ? store.get(k, []) : []; render(); });
-  on('duration', render);
+  on('duration', renderMarks);
 })();

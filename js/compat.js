@@ -63,7 +63,11 @@
   const label = (c) => NAMES[c] || (c || '?').toUpperCase();
   const lang = (s) => { const l = s.tags?.language; return l && l !== 'und' ? (LANGS[l] || l.toUpperCase()) : ''; };
 
+  // Filled in the first time the Formats tab is opened: it asks the browser about ~30 formats.
+  let codecTableDone = false;
   function renderCodecTable() {
+    if (codecTableDone) return;
+    codecTableDone = true;
     const rows = [
       ['Video', ['h264', 'hevc', 'vp9', 'av1', 'vp8', 'theora']],
       ['Audio', ['aac', 'mp3', 'opus', 'flac', 'vorbis', 'ac3', 'eac3', 'alac']],
@@ -74,15 +78,23 @@
       `<div class="ct-title">Streaming</div><span class="${hls ? 'yes' : 'no'}">${hls ? '✓' : '✗'} HLS &amp; DASH</span>` +
       `<p class="muted small">Anything marked ✗, and formats like AVI, WMV, FLV, DTS or TrueHD, is converted automatically when you play it.</p>`;
   }
-  renderCodecTable();
+  on('tab', (name) => { if (name === 'formats') renderCodecTable(); });
 
   /* ================= FFmpeg engine ================= */
   let engineP = null;
   let ff = null;
+  let starting = null; // an FFmpeg instance that is still loading
   const logs = [];
 
-  async function fetchBlobURL(url, type, known, onBytes) {
-    const res = await fetch(url);
+  // Cancelling: every job remembers the generation it started in and stops as soon as that is no longer
+  // the current one. Downloads in flight are aborted, and a converter that finishes loading late is shut down.
+  let gen = 0;
+  let aborter = new AbortController();
+  const CANCELLED = new Error('Cancelled');
+  const check = (g) => { if (g !== gen) throw CANCELLED; };
+
+  async function fetchBlobURL(url, type, known, onBytes, signal) {
+    const res = await fetch(url, { signal });
     if (!res.ok) throw new Error('Download failed (' + res.status + ')');
     const total = Math.max(+res.headers.get('content-length') || 0, known);
     if (!res.body) return URL.createObjectURL(new Blob([await res.arrayBuffer()], { type }));
@@ -100,24 +112,42 @@
   }
 
   function engine() {
-    return engineP ||= (async () => {
+    if (engineP) return engineP;
+    const g = gen, signal = aborter.signal;
+    const p = (async () => {
       if (location.protocol === 'file:') {
         throw new Error('The converter needs NovaPlayer to be opened from a web address (for example GitHub Pages or a local web server), not as a file on disk.');
       }
       if (typeof WebAssembly !== 'object' || typeof Worker !== 'function') throw new Error('This browser cannot run the converter (no WebAssembly).');
       setStatus('Loading the converter…', 0);
       const { FFmpeg } = await import(new URL('vendor/ffmpeg/index.js', document.baseURI).href);
-      const coreURL = await fetchBlobURL(CORE_BASE + 'ffmpeg-core.js', 'text/javascript', SIZES.js);
-      const wasmURL = await fetchBlobURL(CORE_BASE + 'ffmpeg-core.wasm', 'application/wasm', SIZES.wasm, (got, total) =>
-        setStatus(`Downloading the converter (one time only): ${(got / 1048576).toFixed(0)} / ${(total / 1048576).toFixed(0)} MB`, got / total));
-      setStatus('Starting the converter…', 1);
+      check(g);
+      const coreURL = await fetchBlobURL(CORE_BASE + 'ffmpeg-core.js', 'text/javascript', SIZES.js, null, signal);
+      let wasmURL = null;
       const inst = new FFmpeg();
-      inst.on('log', ({ message }) => { logs.push(message); if (logs.length > 300) logs.shift(); });
-      await inst.load({ coreURL, wasmURL });
+      try {
+        check(g);
+        wasmURL = await fetchBlobURL(CORE_BASE + 'ffmpeg-core.wasm', 'application/wasm', SIZES.wasm, (got, total) => {
+          if (g === gen) setStatus(`Downloading the converter (one time only): ${(got / 1048576).toFixed(0)} / ${(total / 1048576).toFixed(0)} MB`, got / total);
+        }, signal);
+        check(g);
+        setStatus('Starting the converter…', 1);
+        inst.on('log', ({ message }) => { logs.push(message); if (logs.length > 300) logs.shift(); });
+        starting = inst;
+        await inst.load({ coreURL, wasmURL });
+      } finally {
+        if (starting === inst) starting = null;
+        // The converter now runs from its own compiled copy: release the 32 MB download held behind these addresses.
+        URL.revokeObjectURL(coreURL);
+        if (wasmURL) URL.revokeObjectURL(wasmURL);
+      }
+      if (g !== gen) { try { inst.terminate(); } catch { /* ignore */ } throw CANCELLED; }
       ff = inst;
+      fsMounted = false;
       return inst;
     })().catch((err) => {
-      engineP = null;
+      if (engineP === p) engineP = null;
+      if (err === CANCELLED || g !== gen) throw CANCELLED;
       if (err instanceof TypeError || /fetch|import|network/i.test(err.message)) {
         throw new Error(navigator.onLine === false
           ? 'You are offline. Connect once so the converter can download (it works offline after that).'
@@ -125,60 +155,80 @@
       }
       throw err;
     });
+    return (engineP = p);
   }
 
   /* ================= input, probe, plan ================= */
-  let mounted = null; // { key, path }
+  let mounted = null;    // { key, path, size }: the file FFmpeg currently sees
+  let fsMounted = false; // whether anything is mounted at /in in the running converter
   const infoCache = new Map();
 
-  async function mountInput(item) {
+  async function mountInput(inst, item, g) {
     const key = item.key;
-    if (mounted?.key === key) return mounted.path;
+    if (mounted?.key === key) return mounted;
     const srcURL = item.originalSrc || item.src;
+    const signal = aborter.signal;
     let blob;
-    if (srcURL.startsWith('blob:')) blob = await (await fetch(srcURL)).blob();
-    else {
-      setStatus('Downloading the video for conversion…', null);
-      let res;
-      try { res = await fetch(srcURL, { mode: 'cors' }); } catch {
-        throw new Error('This website does not allow its video to be converted (CORS). Download the file and open it instead.');
+    try {
+      if (srcURL.startsWith('blob:')) blob = await (await fetch(srcURL, { signal })).blob();
+      else {
+        setStatus('Downloading the video for conversion…', null);
+        let res;
+        try { res = await fetch(srcURL, { mode: 'cors', signal }); } catch {
+          check(g);
+          throw new Error('This website does not allow its video to be converted (CORS). Download the file and open it instead.');
+        }
+        if (!res.ok) throw new Error('Could not download the video (' + res.status + ').');
+        blob = await res.blob();
       }
-      if (!res.ok) throw new Error('Could not download the video (' + res.status + ').');
-      blob = await res.blob();
-    }
+    } catch (err) { check(g); throw err; }
+    check(g);
     const ext = ((item.name.match(/\.([a-z0-9]{1,5})$/i) || [])[1] || 'bin').toLowerCase();
     const name = 'input.' + ext;
-    if (mounted) { try { await ff.unmount('/in'); } catch { /* not mounted */ } }
-    try { await ff.createDir('/in'); } catch { /* exists */ }
-    await ff.mount('WORKERFS', { blobs: [{ name, data: blob }] }, '/in');
+    // Forget the previous file first: if anything below fails, nothing stale is left behind.
+    mounted = null;
+    if (fsMounted) { fsMounted = false; try { await inst.unmount('/in'); } catch { /* not mounted */ } }
+    try { await inst.createDir('/in'); } catch { /* exists */ }
+    check(g);
+    await inst.mount('WORKERFS', { blobs: [{ name, data: blob }] }, '/in');
+    check(g);
+    fsMounted = true;
     mounted = { key, path: '/in/' + name, size: blob.size };
-    return mounted.path;
+    return mounted;
   }
 
-  async function probe(item) {
-    if (infoCache.has(item.key)) return infoCache.get(item.key);
-    await engine();
-    setStatus('Looking inside the file…', null);
-    const path = await mountInput(item);
-    await ff.ffprobe(['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', path, '-o', '/probe.json']);
+  // Starts the converter, makes sure it is looking at THIS item's file, and returns what is inside it.
+  // The returned path is what plan() and extractSubs() must read from.
+  async function open(item, g = gen) {
+    const inst = await engine();
+    check(g);
+    if (!infoCache.has(item.key)) setStatus('Looking inside the file…', null);
+    const { path, size } = await mountInput(inst, item, g);
+    const cached = infoCache.get(item.key);
+    if (cached) return { inst, info: cached, path };
+    await inst.ffprobe(['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', path, '-o', '/probe.json']);
+    check(g);
     let json;
-    try { json = JSON.parse(await ff.readFile('/probe.json', 'utf8')); } catch { throw new Error('This does not look like a video or audio file NovaPlayer can read.'); }
-    finally { ff.deleteFile('/probe.json').catch(() => {}); }
+    try { json = JSON.parse(await inst.readFile('/probe.json', 'utf8')); } catch { check(g); throw new Error('This does not look like a video or audio file NovaPlayer can read.'); }
+    finally { inst.deleteFile('/probe.json').catch(() => {}); }
+    check(g);
     const streams = json.streams || [];
     const info = {
       container: json.format?.format_long_name || json.format?.format_name || 'Unknown',
       duration: +json.format?.duration || 0,
-      size: +json.format?.size || mounted.size,
+      size: +json.format?.size || size,
       video: streams.filter((s) => s.codec_type === 'video' && !s.disposition?.attached_pic),
       audio: streams.filter((s) => s.codec_type === 'audio'),
       subs: streams.filter((s) => s.codec_type === 'subtitle'),
     };
     if (!info.video.length && !info.audio.length) throw new Error('No playable video or audio was found in this file.');
     infoCache.set(item.key, info);
-    return info;
+    return { inst, info, path };
   }
+  const probe = async (item) => (await open(item)).info;
 
-  function plan(info, opts) {
+  // path: the mounted input file (from open()); it can be left out when only the kind of plan is wanted.
+  function plan(info, opts, path = 'input') {
     const v = info.video[0] || null;
     const a = info.audio[Math.min(opts.audio || 0, info.audio.length - 1)] || null;
     let vCopy = v ? videoOK(v) : null;
@@ -193,7 +243,7 @@
 
     const args = [];
     if (opts.start > 0) args.push('-ss', opts.start.toFixed(3));
-    args.push('-i', mounted.path);
+    args.push('-i', path);
     if (opts.duration) args.push('-t', String(opts.duration));
     if (v) args.push('-map', '0:' + v.index);
     if (a) args.push('-map', '0:' + a.index);
@@ -226,8 +276,15 @@
   };
 
   /* ================= jobs ================= */
-  let busy = false;
-  let cancelled = false;
+  let busy = false;      // a job the user asked for (scan, convert, extract) is running
+  let scanning = false;  // a quiet background look at the file is running; user jobs take priority over it
+  let scanP = null, preempt = false;
+
+  // A job the user asked for waits for a background scan to hand over the converter (it cuts itself short).
+  async function scanDone(g) {
+    if (scanP) { preempt = true; setStatus('One moment…', null); await scanP; }
+    check(g);
+  }
 
   function setStatus(text, p) {
     ui.convStatus.textContent = text || '';
@@ -248,8 +305,8 @@
     ui.scanBtn.disabled = b;
     ui.extractSubsBtn.disabled = b;
   }
-  function fail(err) {
-    if (cancelled) { setStatus('Cancelled.'); return; }
+  function fail(err, g) {
+    if (err === CANCELLED || g !== gen) return; // cancel() has already tidied up
     console.error('[Nova] conversion failed', err, logs.slice(-15).join('\n'));
     setStatus('⚠ ' + (err?.message || 'Conversion failed.'));
     showBanner('⚠ ' + (err?.message || 'Conversion failed.'), false);
@@ -257,9 +314,12 @@
 
   function cancel() {
     if (!busy) return;
-    cancelled = true;
+    gen++;
+    aborter.abort();
+    aborter = new AbortController();
+    try { starting?.terminate(); } catch { /* ignore */ }
     try { ff?.terminate(); } catch { /* ignore */ }
-    ff = null; engineP = null; mounted = null;
+    starting = null; ff = null; engineP = null; mounted = null; fsMounted = false;
     setBusy(false);
     setStatus('Cancelled.');
     hideBanner();
@@ -271,21 +331,21 @@
     return `${title}.${code}.vtt`;
   };
 
-  async function extractSubs(info, opts = {}) {
+  async function extractSubs(inst, info, path, opts = {}) {
     const text = info.subs.filter((s) => TEXT_SUBS.includes(s.codec_name));
     if (!text.length) return [];
     const args = [];
     if (opts.start > 0) args.push('-ss', opts.start.toFixed(3));
-    args.push('-i', mounted.path);
+    args.push('-i', path);
     if (opts.duration) args.push('-t', String(opts.duration));
     text.forEach((s, i) => args.push('-map', '0:' + s.index, '-c:s', 'webvtt', `/sub${i}.vtt`));
-    await ff.exec(args);
+    await inst.exec(args);
     const files = [];
     for (let i = 0; i < text.length; i++) {
       try {
-        const vtt = await ff.readFile(`/sub${i}.vtt`, 'utf8');
+        const vtt = await inst.readFile(`/sub${i}.vtt`, 'utf8');
         if (/-->/.test(vtt)) files.push(new File([vtt], subName(text[i], i), { type: 'text/vtt' }));
-        await ff.deleteFile(`/sub${i}.vtt`);
+        await inst.deleteFile(`/sub${i}.vtt`);
       } catch { /* that track produced nothing */ }
     }
     return files;
@@ -296,56 +356,69 @@
     if (!item) { osd('Open a video first'); return null; }
     if (item.stream) { setStatus('Streams are handled by the stream player and need no conversion.'); return null; }
     if (busy) return null;
-    cancelled = false;
+    // Already looked inside this file: show that again, no converter needed.
+    if (infoCache.has(item.key)) { const info = infoCache.get(item.key); renderInfo(item, info); if (!scanning) setStatus(''); return info; }
+    const g = gen;
     setBusy(true);
     try {
-      const info = await probe(item);
-      renderInfo(item, info);
+      await scanDone(g);
+      const { info } = await open(item, g);
+      check(g);
+      if (Nova.current() === item) renderInfo(item, info);
       setStatus('');
       return info;
-    } catch (err) { fail(err); return null; } finally { setBusy(false); }
+    } catch (err) { fail(err, g); return null; } finally { if (g === gen) setBusy(false); }
   }
 
   async function convertAndPlay(reason) {
     const item = Nova.current();
     if (!item || busy) return;
     if (item.stream) { setStatus('Streams need no conversion.'); return; }
-    const idx = Nova.index;
-    cancelled = false;
+    const g = gen;
     setBusy(true);
     showBanner(reason || 'Converting…', true);
-    const resumeAt = video.currentTime || 0;
+    // While a converted part is playing, the clock starts at 0 where that part began in the real file.
+    const playingPart = item.partial && item.src === item.convertedSrc;
+    const resumeAt = (video.currentTime || 0) + (playingPart ? item.partialStart || 0 : 0);
     try {
-      const info = await probe(item);
-      renderInfo(item, info);
+      await scanDone(g);
+      const { inst, info, path } = await open(item, g);
+      check(g);
+      if (Nova.current() === item) renderInfo(item, info);
       const range = ui.convRange.value;
       const opts = {
         audio: +ui.audioPick.value || 0,
         quality: ui.convQuality.value,
-        start: range === 'all' ? 0 : resumeAt,
+        start: range === 'all' ? 0 : Math.max(0, Math.min(resumeAt, (info.duration || resumeAt) - 1)),
         duration: range === 'all' ? 0 : +range,
       };
-      const p = plan(info, opts);
+      const p = plan(info, opts, path);
       const total = opts.duration ? Math.min(opts.duration, info.duration - opts.start) : info.duration - opts.start;
       const started = performance.now();
       const onProgress = ({ time }) => {
+        if (g !== gen) return;
         const done = Math.max(0, time / 1e6);
         const frac = total > 0 ? Math.min(1, done / total) : null;
         const secs = (performance.now() - started) / 1000;
         const eta = frac && frac > 0.02 ? Math.round(secs / frac - secs) : null;
         setStatus(`${PLAN_TEXT[p.kind].split(' —')[0]}: ${fmt(done)} of ${fmt(total)}` + (eta !== null ? ` · about ${fmt(eta)} left` : ''), frac ?? null);
       };
-      ff.on('progress', onProgress);
+      check(g);
+      inst.on('progress', onProgress);
       setStatus(PLAN_TEXT[p.kind], 0);
       let ret;
-      try { ret = await ff.exec(p.args); } finally { ff?.off('progress', onProgress); }
-      if (cancelled) return;
+      try { ret = await inst.exec(p.args); } finally { inst.off('progress', onProgress); }
+      check(g);
       if (ret !== 0) throw new Error('The converter could not process this file. ' + (logs.slice(-3).join(' ').slice(0, 200)));
-      const data = await ff.readFile('/out.' + p.out);
-      await ff.deleteFile('/out.' + p.out);
+      const data = await inst.readFile('/out.' + p.out);
+      await inst.deleteFile('/out.' + p.out);
+      check(g);
       setStatus('Extracting subtitles…', null);
-      const subs = await extractSubs(info, opts).catch(() => []);
+      const subs = await extractSubs(inst, info, path, opts).catch(() => []);
+      check(g);
 
+      // Find the item again: the playlist may have been reordered, or the item removed, in the meantime.
+      if (Nova.playlist.indexOf(item) < 0) { setStatus(''); hideBanner(); return; }
       const type = (p.v ? 'video/' : 'audio/') + p.out;
       const blob = new Blob([data], { type });
       if (item.convertedSrc) URL.revokeObjectURL(item.convertedSrc);
@@ -353,37 +426,50 @@
       item.convertedSrc = URL.createObjectURL(blob);
       item.convertedBlob = blob;
       item.convertedExt = p.out === 'webm' ? 'webm' : p.v ? 'mp4' : 'm4a';
+      item.convertedSubs = subs; // added each time the converted copy is opened (see 'itemchange')
       item.src = item.convertedSrc;
       item.partial = !!opts.duration || opts.start > 0;
-      if (Nova.playlist[idx] !== item) return; // playlist changed meanwhile
-      dismissedFor = item.key;
-      await Nova.load(idx, true);
-      subs.forEach((f) => Nova.emit('subtitlefile', f));
+      item.partialStart = item.partial ? opts.start : 0;
       const secs = ((performance.now() - started) / 1000).toFixed(1);
+      if (Nova.current() !== item) {
+        // The user moved on to another video: don't pull them back.
+        setStatus(`✓ “${item.name}” was converted in ${secs}s — pick it in the playlist to play it.`);
+        hideBanner();
+        osd('Converted — ready to play', 2500);
+        return;
+      }
+      dismissedFor = item.key;
+      const ok = await Nova.load(Nova.playlist.indexOf(item), true);
+      check(g);
+      hideBanner();
+      if (!ok || Nova.current() !== item) { setStatus(''); return; }
       setStatus(`✓ Done in ${secs}s.` + (subs.length ? ` ${subs.length} subtitle track${subs.length > 1 ? 's' : ''} added.` : '') +
         (item.partial ? ` Playing ${fmt(opts.start)}–${fmt(opts.start + total)}.` : ''));
-      hideBanner();
       osd(item.partial ? 'Converted part — playing' : 'Converted — playing', 2000);
       renderInfo(item, info);
-    } catch (err) { fail(err); } finally { setBusy(false); }
+    } catch (err) { fail(err, g); } finally { if (g === gen) setBusy(false); }
   }
 
   async function extractOnly() {
     const item = Nova.current();
     if (!item || busy) return;
-    cancelled = false;
+    const g = gen;
     setBusy(true);
     try {
-      const info = await probe(item);
-      renderInfo(item, info);
+      await scanDone(g);
+      const { inst, info, path } = await open(item, g);
+      check(g);
+      if (Nova.current() === item) renderInfo(item, info);
       if (!info.subs.length) { setStatus('This file has no embedded subtitles.'); return; }
       setStatus('Extracting subtitles…', null);
-      const files = await extractSubs(info);
+      const files = await extractSubs(inst, info, path);
+      check(g);
+      if (Nova.current() !== item) { setStatus(''); return; } // these subtitles belong to another video
       files.forEach((f) => Nova.emit('subtitlefile', f));
       const images = info.subs.length - files.length;
       setStatus(files.length ? `✓ ${files.length} subtitle track${files.length > 1 ? 's' : ''} added — see the Subtitles tab.` : '') ;
       if (images > 0) ui.convStatus.textContent += ` ${images} image-based track${images > 1 ? 's' : ''} (PGS/DVD) can't be turned into text.`;
-    } catch (err) { fail(err); } finally { setBusy(false); }
+    } catch (err) { fail(err, g); } finally { if (g === gen) setBusy(false); }
   }
 
   /* ================= file details panel ================= */
@@ -446,37 +532,94 @@
   const AUDIO_EXT = /\.(mp3|m4a|m4b|aac|ac3|eac3|dts|wav|wv|ogg|oga|opus|flac|alac|aif|aiff|ape|wma|amr|mka|caf)$/i;
   let soundChecked = false, pictureTimer = null;
 
-  on('playerror', (item) => {
+  // A web link that can't be fetched (not found, offline, or the site doesn't allow it) can't be converted
+  // either, so there is no point downloading the converter for it.
+  async function reachable(url) {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 8000);
+    try { const res = await fetch(url, { mode: 'cors', signal: ac.signal }); return res.ok; } catch { return false; }
+    finally { clearTimeout(timer); ac.abort(); }
+  }
+
+  on('playerror', async (item, err) => {
     if (!item) return;
     if (item.convertedSrc && item.src === item.convertedSrc) { showBanner('⚠ Even the converted copy failed to play in this browser.', false); return; }
+    if (item.type === 'url') {
+      const network = err?.code === 2 /* MEDIA_ERR_NETWORK */ || !(await reachable(item.originalSrc || item.src));
+      if (Nova.current() !== item) return;
+      if (network) { osd('This link can’t be played: not found, offline, or blocked by the website', 3500); return; }
+    }
     offer(item, `Your browser can't play “${item.name}”.`);
   });
 
   on('beforeload', () => { hideBanner(); soundChecked = false; clearTimeout(pictureTimer); });
   on('itemchange', (item) => {
-    if (!busy) setStatus('');
-    backgroundScan(item);
+    if (!busy && !scanning) setStatus('');
     ui.fileInfo.innerHTML = item ? '<span class="muted">Scan the file to see what is inside it.</span>' : '<span class="muted">Open a video first.</span>';
     ui.audioPickRow.hidden = true;
     ui.originalBtn.hidden = !item?.convertedSrc;
     ui.saveConvBtn.hidden = !item?.convertedBlob;
     if (item && infoCache.has(item.key)) renderInfo(item, infoCache.get(item.key));
+    // The subtitles that came out of the conversion go with the converted copy whenever it is opened.
+    if (item?.convertedSubs && item.src === item.convertedSrc) item.convertedSubs.forEach((f) => Nova.emit('subtitlefile', f));
+    backgroundScan(item);
   });
   on('itemremoved', (item) => {
     if (item.convertedSrc) URL.revokeObjectURL(item.convertedSrc);
+    // While the converted copy was playing, the opened file itself was kept under originalSrc: release it too.
+    if (item.type === 'file' && item.originalSrc && item.originalSrc !== item.src) URL.revokeObjectURL(item.originalSrc);
+    item.convertedBlob = item.convertedSubs = null;
     infoCache.delete(item.key);
     if (mounted?.key === item.key) mounted.key = null; // still mounted: remount on next use
   });
 
+  // These two checks only ever OFFER a fix (a banner). A file without a picture, or without sound, can be
+  // exactly what it is meant to be, so the converter is never downloaded or started on a guess.
+  function suggest(item, text, button) {
+    if (!item || busy || dismissedFor === item.key || Nova.current() !== item || item.convertedSrc) return false;
+    showBanner(text, false);
+    ui.compatGo.textContent = button;
+    return true;
+  }
+  const PICTURE_TEXT = 'No picture? This file has a picture in a format your browser can\'t show.';
+  const SOUND_TEXT = 'No sound? If this video should have sound, its audio format isn\'t supported by your browser.';
+
+  // Does the file say it contains a picture track? (MP4/MOV: a "vide" track handler; MKV/WebM: a V_… codec.)
+  // Only the start and the end of the file are read. Music with cover art has no such track.
+  async function declaresVideoTrack(item) {
+    const src = item.originalSrc || item.src;
+    if (!src || !src.startsWith('blob:')) return false;
+    try {
+      const blob = await (await fetch(src)).blob();
+      const N = 1 << 20;
+      const parts = [blob.slice(0, N)];
+      if (blob.size > N) parts.push(blob.slice(Math.max(N, blob.size - N)));
+      for (const part of parts) {
+        const b = new Uint8Array(await part.arrayBuffer());
+        for (let i = 0; i + 12 < b.length; i++) {
+          // "hdlr" …8 bytes… "vide"
+          if (b[i] === 0x68 && b[i + 1] === 0x64 && b[i + 2] === 0x6c && b[i + 3] === 0x72 &&
+              b[i + 12] === 0x76 && b[i + 13] === 0x69 && b[i + 14] === 0x64 && b[i + 15] === 0x65) return true;
+          // Matroska CodecID element (0x86) holding "V_XX…" (V_VP9, V_MPEGH/ISO/HEVC, V_MS/VFW/FOURCC…)
+          if (b[i] === 0x86 && b[i + 1] > 0x82 && b[i + 1] < 0xa0 && b[i + 2] === 0x56 && b[i + 3] === 0x5f &&
+              b[i + 4] > 0x40 && b[i + 4] < 0x5b && b[i + 5] > 0x2f && b[i + 5] < 0x5b) return true;
+        }
+      }
+    } catch { /* unreadable: no evidence */ }
+    return false;
+  }
+
   // Picture missing: the container opened but the video codec isn't supported (sound may still play).
+  // An audio-only .webm/.mp4/.mkv looks the same to the player, so the file must show that it has a picture track.
   video.addEventListener('loadedmetadata', () => {
     const item = Nova.current();
     clearTimeout(pictureTimer);
-    if (!item || item.stream || AUDIO_EXT.test(item.name)) return;
-    pictureTimer = setTimeout(() => {
-      if (Nova.current() === item && !video.videoWidth && video.readyState >= 1) {
-        offer(item, 'The picture in this file uses a format your browser can\'t show.');
-      }
+    if (!item || item.stream || item.convertedSrc || AUDIO_EXT.test(item.name)) return;
+    pictureTimer = setTimeout(async () => {
+      const noPicture = () => Nova.current() === item && !video.videoWidth && video.readyState >= 1;
+      if (!noPicture()) return;
+      const evidence = (video.videoTracks && video.videoTracks.length > 0) || await declaresVideoTrack(item);
+      if (evidence && noPicture() && ui.compatBanner.hidden) suggest(item, PICTURE_TEXT, 'Fix picture');
     }, 1500);
   });
 
@@ -484,14 +627,13 @@
   video.addEventListener('timeupdate', () => {
     const item = Nova.current();
     if (soundChecked || !item || item.stream || video.muted || video.volume === 0 || video.currentTime < 3 || video.paused) return;
+    if (busy) return; // look again once the running job is done
     soundChecked = true;
     const noAudioChromium = 'webkitAudioDecodedByteCount' in video && video.webkitAudioDecodedByteCount === 0 && video.webkitVideoDecodedByteCount > 0;
     const noAudioFirefox = 'mozHasAudio' in video && video.mozHasAudio === false;
     if (!(noAudioChromium || noAudioFirefox) || item.convertedSrc) return;
     // A silent video is also possible, so only offer — never convert on our own.
-    if (busy || dismissedFor === item.key) return;
-    showBanner('No sound? If this video should have sound, its audio format isn\'t supported by your browser.', false);
-    ui.compatGo.textContent = 'Fix sound';
+    if (ui.compatBanner.hidden) suggest(item, SOUND_TEXT, 'Fix sound');
   });
 
   /* ================= embedded subtitles & extra audio tracks ================= */
@@ -503,27 +645,45 @@
     if (ff) return true;
     try { return !!(await caches.match(CORE_BASE + 'ffmpeg-core.wasm')); } catch { return false; }
   }
+  const queued = new Set();
   async function backgroundScan(item) {
     if (!item || item.stream || item.convertedSrc || item.type !== 'file' || !CONTAINER_EXT.test(item.name)) return;
-    if (!(await engineCached())) return;
-    await new Promise((r) => setTimeout(r, 1500)); // let playback start first
-    if (busy || Nova.current() !== item || item.convertedSrc) return;
-    setBusy(true);
+    if (queued.has(item)) return;                  // opened twice in a row: one look is enough
+    queued.add(item);
     try {
-      const info = await probe(item);
-      if (Nova.current() !== item) return;
-      renderInfo(item, info);
-      setStatus('');
-      const hasOwnSubs = [...video.textTracks].some((t) => t.kind === 'subtitles' || t.kind === 'captions');
-      if (info.subs.some((s) => TEXT_SUBS.includes(s.codec_name)) && !hasOwnSubs) {
-        const files = await extractSubs(info);
-        if (Nova.current() !== item) return;
-        files.forEach((f) => Nova.emit('subtitlefile', f));
-        if (files.length) osd(`${files.length} subtitle track${files.length > 1 ? 's' : ''} found in this file`, 2200);
-      }
-      if (info.audio.length > 1) osd(`${info.audio.length} audio tracks — pick one in the Formats tab`, 2500);
-    } catch (err) { console.warn('[Nova] background scan skipped', err); setStatus(''); }
-    finally { setBusy(false); }
+      if (!(await engineCached())) return;
+      await new Promise((r) => setTimeout(r, 1500)); // let playback start first
+      if (scanP) await scanP;                        // one at a time
+    } finally { queued.delete(item); }
+    if (busy || scanning || Nova.current() !== item || item.convertedSrc) return;
+    const g = gen;
+    scanning = true;
+    preempt = false;
+    scanP = (async () => {
+      const mine = () => g === gen && Nova.current() === item;
+      try {
+        const { inst, info, path } = await open(item, g);
+        if (!mine()) return;
+        renderInfo(item, info);
+        if (!busy) setStatus('');
+        // The scan knows for certain what the quick checks above can only guess.
+        const v = info.video[0], a = info.audio[Math.min(+ui.audioPick.value || 0, info.audio.length - 1)];
+        if (v && !videoOK(v) && !video.videoWidth) suggest(item, PICTURE_TEXT, 'Fix picture');
+        else if (a && !audioOK(a) && !(video.webkitAudioDecodedByteCount > 0) && video.mozHasAudio !== true) suggest(item, SOUND_TEXT, 'Fix sound');
+        const hasOwnSubs = [...video.textTracks].some((t) => t.kind === 'subtitles' || t.kind === 'captions');
+        if (!preempt && info.subs.some((s) => TEXT_SUBS.includes(s.codec_name)) && !hasOwnSubs) {
+          const files = await extractSubs(inst, info, path);
+          if (!mine()) return;
+          files.forEach((f) => Nova.emit('subtitlefile', f));
+          if (files.length) osd(`${files.length} subtitle track${files.length > 1 ? 's' : ''} found in this file`, 2200);
+        }
+        if (info.audio.length > 1) osd(`${info.audio.length} audio tracks — pick one in the Formats tab`, 2500);
+      } catch (err) {
+        if (err !== CANCELLED && g === gen) console.warn('[Nova] background scan skipped', err);
+        if (!busy) setStatus('');
+      } finally { scanning = false; scanP = null; }
+    })();
+    return scanP;
   }
 
   /* ================= Formats tab controls ================= */
@@ -545,6 +705,7 @@
     dismissedFor = it.key;
     it.src = it.originalSrc;
     it.partial = false;
+    it.partialStart = 0;
     Nova.load(Nova.index, true);
   });
   ui.saveConvBtn.addEventListener('click', () => {
@@ -554,5 +715,6 @@
   });
   video.addEventListener('loadstart', () => { ui.compatGo.textContent = 'Convert & play'; });
 
-  Nova.compat = { can, probe, scan, convertAndPlay, extractOnly, cancel, plan, get busy() { return busy; } };
+  // busy: a conversion or scan the user asked for is running (quiet background scans don't count).
+  Nova.compat = { can, probe, scan, convertAndPlay, extractOnly, cancel, plan, get busy() { return busy; }, get scanning() { return scanning; } };
 })();

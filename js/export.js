@@ -21,6 +21,15 @@
     return { start, end };
   }
   const waitFor = (el, evt) => new Promise((res) => el.addEventListener(evt, res, { once: true }));
+  // Like waitFor, but gives up (rejects) if the element reports an error or nothing happens in time.
+  const waitMedia = (el, evt, ms = 15000) => new Promise((res, rej) => {
+    const done = (fn, v) => { clearTimeout(timer); el.removeEventListener(evt, ok); el.removeEventListener('error', bad); fn(v); };
+    const ok = () => done(res);
+    const bad = () => done(rej, new Error('media error'));
+    const timer = setTimeout(() => done(rej, new Error('timed out')), ms);
+    el.addEventListener(evt, ok);
+    el.addEventListener('error', bad);
+  });
 
   /* ---------- .webm clip ---------- */
   async function saveClip() {
@@ -37,36 +46,56 @@
       .find((m) => MediaRecorder.isTypeSupported(m)) || '';
     busy = true;
     const wasLoop = video.loop, rate = video.playbackRate;
-    video.loop = false;
-    video.playbackRate = 1;
-    video.pause();
-    video.currentTime = start;
-    await waitFor(video, 'seeked');
-
     const chunks = [];
-    const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 6e6 } : undefined);
-    rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
-    const done = waitFor(rec, 'stop');
-    rec.start(250);
-    ui.recBadge.classList.add('show');
-    await video.play().catch(() => {});
+    let rec = null, tick = 0, onTime = null;
+    try {
+      video.loop = false;
+      video.playbackRate = 1;
+      video.pause();
+      video.currentTime = start;
+      await waitMedia(video, 'seeked');
 
-    await new Promise((res) => {
-      const tick = setInterval(() => {
-        setProgress((video.currentTime - start) / (end - start), `Recording ${fmt(video.currentTime - start)} / ${fmt(end - start)}…`);
-        if (video.currentTime >= end - 0.04 || video.paused || video.ended) { clearInterval(tick); res(); }
-      }, 30);
-    });
-    video.pause();
-    rec.stop();
-    await done;
-    ui.recBadge.classList.remove('show');
-    video.loop = wasLoop;
-    video.playbackRate = rate;
-    busy = false;
+      rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 6e6 } : undefined);
+      rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+      const done = waitFor(rec, 'stop');
+      rec.start(250);
+      ui.recBadge.classList.add('show');
+      await video.play().catch(() => {});
+
+      await new Promise((res) => {
+        // Checked on a timer and on every time update: timers slow down in background tabs, and the end
+        // must not be missed (an A-B repeat would jump back to the start and be recorded twice).
+        const check = () => {
+          if (video.currentTime >= end - 0.04 || video.paused || video.ended || video.error) { video.pause(); res(); return; }
+          setProgress((video.currentTime - start) / (end - start), `Recording ${fmt(video.currentTime - start)} / ${fmt(end - start)}…`);
+        };
+        tick = setInterval(check, 30);
+        onTime = check;
+        video.addEventListener('timeupdate', check, true); // before the A-B repeat's own listener
+        video.addEventListener('error', check);
+        check();
+      });
+      video.pause();
+      rec.stop();
+      await done;
+    } catch {
+      setProgress(null, 'Could not record this clip.');
+      return;
+    } finally {
+      clearInterval(tick);
+      if (onTime) { video.removeEventListener('timeupdate', onTime, true); video.removeEventListener('error', onTime); }
+      if (rec && rec.state !== 'inactive') { try { rec.stop(); } catch { /* ignore */ } }
+      // Firefox keeps the video silent for as long as a captured stream is alive.
+      for (const t of stream.getTracks()) { try { t.stop(); } catch { /* ignore */ } }
+      ui.recBadge.classList.remove('show');
+      video.loop = wasLoop;
+      video.playbackRate = rate;
+      busy = false;
+    }
 
     const type = rec.mimeType || mime || 'video/webm';
     const blob = new Blob(chunks, { type });
+    if (!blob.size) { setProgress(null, 'Could not record this clip.'); return; }
     const ext = type.includes('mp4') ? 'mp4' : 'webm';
     download(blob, `${baseName()}_${fmt(start).replace(/:/g, '-')}-${fmt(end).replace(/:/g, '-')}.${ext}`);
     setProgress(null, `Saved clip (${(blob.size / 1048576).toFixed(1)} MB).`);
@@ -85,17 +114,29 @@
   }
   const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map((v) => v / 16 - 0.5);
 
+  // Dithered channel value -> palette step, worked out once for every (dither cell, 0–255 value) pair
+  // instead of with floating-point maths for every pixel of every frame.
+  let LUT = null;
+  function buildLut() {
+    const make = (levels, mul) => {
+      const t = new Uint8Array(16 * 256);
+      const step = 255 / (levels - 1);
+      for (let c = 0; c < 16; c++) for (let v = 0; v < 256; v++) {
+        t[(c << 8) | v] = Math.min(levels - 1, Math.max(0, Math.round(v / step + BAYER[c]))) * mul;
+      }
+      return t;
+    };
+    LUT = { r: make(R, G * B), g: make(G, B), b: make(B, 1) };
+  }
   function quantize(rgba, w, h) {
+    if (!LUT) buildLut();
+    const { r: lr, g: lg, b: lb } = LUT;
     const out = new Uint8Array(w * h);
-    const sr = 255 / (R - 1), sg = 255 / (G - 1), sb = 255 / (B - 1);
-    for (let y = 0, p = 0; y < h; y++) {
-      for (let x = 0; x < w; x++, p++) {
-        const d = BAYER[((y & 3) << 2) | (x & 3)];
-        const o = p * 4;
-        const r = Math.min(R - 1, Math.max(0, Math.round(rgba[o] / sr + d)));
-        const g = Math.min(G - 1, Math.max(0, Math.round(rgba[o + 1] / sg + d)));
-        const b = Math.min(B - 1, Math.max(0, Math.round(rgba[o + 2] / sb + d)));
-        out[p] = r * G * B + g * B + b;
+    for (let y = 0, p = 0, o = 0; y < h; y++) {
+      const row = (y & 3) << 2;
+      for (let x = 0; x < w; x++, p++, o += 4) {
+        const c = (row | (x & 3)) << 8;
+        out[p] = lr[c | rgba[o]] + lg[c | rgba[o + 1]] + lb[c | rgba[o + 2]];
       }
     }
     return out;
@@ -103,24 +144,43 @@
 
   class ByteWriter {
     constructor() { this.buf = new Uint8Array(1 << 20); this.len = 0; }
+    grow(extra) {
+      if (this.len + extra <= this.buf.length) return;
+      let size = this.buf.length * 2;
+      while (size < this.len + extra) size *= 2;
+      const n = new Uint8Array(size);
+      n.set(this.buf.subarray(0, this.len));
+      this.buf = n;
+    }
     byte(b) {
-      if (this.len === this.buf.length) { const n = new Uint8Array(this.buf.length * 2); n.set(this.buf); this.buf = n; }
+      if (this.len === this.buf.length) this.grow(1);
       this.buf[this.len++] = b;
     }
-    bytes(arr) { for (const b of arr) this.byte(b); }
+    bytes(arr) { this.grow(arr.length); this.buf.set(arr, this.len); this.len += arr.length; }
     u16(v) { this.byte(v & 255); this.byte((v >> 8) & 255); }
     str(s) { for (let i = 0; i < s.length; i++) this.byte(s.charCodeAt(i)); }
     result() { return this.buf.subarray(0, this.len); }
   }
 
+  // LZW dictionary: (prefix code, next pixel) -> code, in a flat table that is reused for every frame.
+  // Each slot is stamped with the "generation" it was written in, so clearing the dictionary is a single increment.
+  // The tables (6 MB) exist only while a GIF is being made.
+  let lzwCodes = null, lzwStamp = null, lzwGen = 0;
+  const lzwBlock = new Uint8Array(255);
+  const freeLzwTables = () => { lzwCodes = lzwStamp = null; lzwGen = 0; };
+
   function lzw(w, indices, minCode) {
     const clear = 1 << minCode, eoi = clear + 1;
-    let size = minCode + 1, next = eoi + 1, dict = new Map();
-    let block = [], acc = 0, nbits = 0;
-    const flushBlock = () => { w.byte(block.length); w.bytes(block); block = []; };
+    let size = minCode + 1, next = eoi + 1;
+    if (!lzwCodes) { lzwCodes = new Uint16Array(4096 << 8); lzwStamp = new Uint32Array(4096 << 8); lzwGen = 0; }
+    if (lzwGen > 0xfffffff0) { lzwStamp.fill(0); lzwGen = 0; }
+    let gen = ++lzwGen;
+    const codes = lzwCodes, stamp = lzwStamp, block = lzwBlock;
+    let blen = 0, acc = 0, nbits = 0;
+    const flushBlock = () => { w.byte(blen); w.bytes(block.subarray(0, blen)); blen = 0; };
     const emit = (code) => {
       acc |= code << nbits; nbits += size;
-      while (nbits >= 8) { block.push(acc & 255); acc >>>= 8; nbits -= 8; if (block.length === 255) flushBlock(); }
+      while (nbits >= 8) { block[blen++] = acc & 255; acc >>>= 8; nbits -= 8; if (blen === 255) flushBlock(); }
     };
     w.byte(minCode);
     emit(clear);
@@ -128,17 +188,16 @@
     for (let i = 1; i < indices.length; i++) {
       const k = indices[i];
       const key = (prefix << 8) | k;
-      const found = dict.get(key);
-      if (found !== undefined) { prefix = found; continue; }
+      if (stamp[key] === gen) { prefix = codes[key]; continue; }
       emit(prefix);
-      if (next === 4096) { emit(clear); dict = new Map(); size = minCode + 1; next = eoi + 1; }
-      else { if (next >= (1 << size)) size++; dict.set(key, next++); }
+      if (next === 4096) { emit(clear); gen = ++lzwGen; size = minCode + 1; next = eoi + 1; }
+      else { if (next >= (1 << size)) size++; stamp[key] = gen; codes[key] = next++; }
       prefix = k;
     }
     emit(prefix);
     emit(eoi);
-    if (nbits > 0) { block.push(acc & 255); if (block.length === 255) flushBlock(); }
-    if (block.length) flushBlock();
+    if (nbits > 0) { block[blen++] = acc & 255; if (blen === 255) flushBlock(); }
+    if (blen) flushBlock();
     w.byte(0);
   }
 
@@ -173,8 +232,8 @@
     src.preload = 'auto';
     src.src = item.src;
     try {
-      await Promise.race([waitFor(src, 'loadeddata'), new Promise((_, rej) => src.addEventListener('error', rej, { once: true }))]);
-    } catch { busy = false; setProgress(null, 'Could not read the video for GIF export.'); return; }
+      await waitMedia(src, 'loadeddata', 30000);
+    } catch { busy = false; src.removeAttribute('src'); src.load(); setProgress(null, 'Could not read the video for GIF export.'); return; }
 
     const canvas = document.createElement('canvas');
     canvas.width = width; canvas.height = height;
@@ -188,7 +247,7 @@
     try {
       for (let i = 0; i < count; i++) {
         src.currentTime = start + i / fps;
-        await waitFor(src, 'seeked');
+        await waitMedia(src, 'seeked');
         ctx.drawImage(src, 0, 0, width, height);
         const { data } = ctx.getImageData(0, 0, width, height);
         gifFrame(w, width, height, quantize(data, width, height), delay);
@@ -196,10 +255,12 @@
         if (i % 3 === 2) await new Promise((r) => setTimeout(r)); // keep the page responsive
       }
     } catch {
-      busy = false; src.removeAttribute('src');
+      busy = false; src.removeAttribute('src'); src.load();
+      freeLzwTables();
       setProgress(null, 'GIF export is blocked for this video (cross-origin source).');
       return;
     }
+    freeLzwTables();
     w.byte(0x3b);
     src.removeAttribute('src'); src.load();
     busy = false;

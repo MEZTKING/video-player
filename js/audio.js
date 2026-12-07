@@ -26,8 +26,23 @@
   let ctx, filters, panner, compressor, gain, merger, splitter, monoGain;
   const isDefault = () => state.gains.every((g) => g === 0) && state.boost === 1 && state.balance === 0 && !state.night && !state.mono;
 
-  function build() {
+  // Once the video's sound is routed through the effects, a web video from another site whose server doesn't
+  // allow it (CORS) plays silent until the page is reloaded. So the effects are never switched on for one.
+  const crossOrigin = (item) => {
+    if (!item || item.type !== 'url') return false;
+    const src = video.currentSrc || item.src || '';
+    if (/^(blob|data):/i.test(src)) return false;
+    try { return new URL(src, location.href).origin !== location.origin; } catch { return true; }
+  };
+  let warnedFor = null;
+
+  function build(quiet) {
     if (ctx) return true;
+    const item = Nova.current();
+    if (crossOrigin(item)) {
+      if (!quiet || warnedFor !== item.key) { warnedFor = item.key; osd('Audio effects work with local files, not with links to other websites', 3500); }
+      return false;
+    }
     try {
       ctx = new (window.AudioContext || window.webkitAudioContext)();
       const src = ctx.createMediaElementSource(video);
@@ -78,9 +93,17 @@
     }
   }
 
-  function apply() {
-    if (!ctx && isDefault()) return;
-    if (!build()) return;
+  // Returns false when the effects could not be switched on. quiet: called on our own (playback started),
+  // not because the user moved a control.
+  function apply(quiet) {
+    if (!ctx && isDefault()) return true;
+    if (!build(quiet)) return false;
+    const item = Nova.current();
+    if (crossOrigin(item) && warnedFor !== item.key) {
+      // The effects were already switched on for an earlier video, and that cannot be undone without a reload.
+      warnedFor = item.key;
+      osd('No sound? Reload the page — audio effects can’t be used with this link', 3500);
+    }
     ctx.resume();
     filters.forEach((f, i) => { f.gain.value = state.gains[i]; });
     gain.gain.value = state.boost;
@@ -92,6 +115,7 @@
     compressor.attack.value = 0.003;
     compressor.release.value = 0.25;
     wireMono(state.mono);
+    return true;
   }
 
   const save = () => store.set('audio', state);
@@ -121,8 +145,8 @@
     if (PRESETS[ui.eqPreset.value]) {
       state.preset = ui.eqPreset.value;
       state.gains = PRESETS[state.preset].slice();
-      apply(); syncUI(); save();
-      osd('EQ: ' + state.preset);
+      const done = apply(); syncUI(); save();
+      if (done) osd('EQ: ' + state.preset);
     }
   });
   ui.eqBands.addEventListener('input', (e) => {
@@ -138,7 +162,7 @@
     if (Math.abs(v) < 0.06) v = 0; // snap to centre
     state.balance = v; apply(); syncUI(); save();
   });
-  ui.nightMode.addEventListener('change', () => { state.night = ui.nightMode.checked; apply(); save(); osd(state.night ? 'Night mode on' : 'Night mode off'); });
+  ui.nightMode.addEventListener('change', () => { state.night = ui.nightMode.checked; const done = apply(); save(); if (done) osd(state.night ? 'Night mode on' : 'Night mode off'); });
   ui.monoMode.addEventListener('change', () => { state.mono = ui.monoMode.checked; apply(); save(); });
   ui.audioReset.addEventListener('click', () => {
     state = { ...defaults, gains: PRESETS.Flat.slice() };
@@ -147,6 +171,6 @@
   });
 
   // Browsers only allow audio contexts after a user gesture: apply saved settings on first play.
-  video.addEventListener('play', () => apply(), { once: false });
+  video.addEventListener('play', () => apply(true));
   syncUI();
 })();

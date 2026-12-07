@@ -37,16 +37,42 @@
   const onCue = () => draw();
 
   /* ---------- loading ---------- */
-  const srtToVtt = (srt) => 'WEBVTT\n\n' + srt
-    .replace(/^\uFEFF/, '').replace(/\r+/g, '')
-    .replace(/^\d+\s*\n(?=[\d:,.]+\s*-->)/gm, '')
-    .replace(/(\d\d:\d\d:\d\d),(\d\d\d)/g, '$1.$2')
-    .replace(/<\/?font[^>]*>/gi, '')
-    .trim();
+  // Cue text must not contain blank lines (they end the cue) or "-->" (it reads as a new time line).
+  const cueText = (t) => t.replace(/-->/g, '→').split('\n').map((l) => l.trimEnd()).filter((l) => l.trim()).join('\n');
+  // "1:02:03,5" / "02:03.45" / "1:02:03.456" -> "01:02:03.456"
+  const stamp = (t) => {
+    const m = String(t).trim().match(/^(?:(\d+):)?(\d{1,2}):(\d{1,2})(?:[.,](\d{1,3}))?$/);
+    if (!m) return null;
+    return `${(m[1] || '0').padStart(2, '0')}:${m[2].padStart(2, '0')}:${m[3].padStart(2, '0')}.${((m[4] || '') + '000').slice(0, 3)}`;
+  };
+  const TIME_LINE = /^\s*((?:\d+:)?\d{1,2}:\d{1,2}(?:[.,]\d{1,3})?)\s*-->\s*((?:\d+:)?\d{1,2}:\d{1,2}(?:[.,]\d{1,3})?)(.*)$/;
+  function srtToVtt(srt) {
+    const lines = srt.replace(/^﻿/, '').replace(/\r\n?/g, '\n').split('\n');
+    const cues = [];
+    let cur = null;
+    for (let i = 0; i < lines.length; i++) {
+      const m = lines[i].match(TIME_LINE);
+      if (m) {
+        const a = stamp(m[1]), b = stamp(m[2]);
+        cur = a && b ? { head: `${a} --> ${b}`, text: [] } : null;
+        if (cur) cues.push(cur);
+        continue;
+      }
+      if (!cur) continue;
+      // A bare number followed by a time line is the next cue's counter, not text.
+      if (/^\s*\d+\s*$/.test(lines[i]) && TIME_LINE.test(lines[i + 1] || '')) continue;
+      cur.text.push(lines[i]);
+    }
+    return 'WEBVTT\n\n' + cues.map((c) => {
+      // {\an8}-style override tags and <font> are not WebVTT.
+      const text = cueText(c.text.join('\n').replace(/\{\\[^}]*\}/g, '').replace(/<\/?font[^>]*>/gi, ''));
+      return text ? c.head + '\n' + text : '';
+    }).filter(Boolean).join('\n\n');
+  }
 
   /* ---------- other subtitle formats ---------- */
   const assTime = (t) => {
-    const m = t.trim().match(/^(\d+):(\d\d):(\d\d)[.,](\d+)$/);
+    const m = String(t || '').trim().match(/^(\d+):(\d\d):(\d\d)[.,](\d+)$/);
     if (!m) return null;
     const frac = (m[4] + '00').slice(0, 3);
     return `${m[1].padStart(2, '0')}:${m[2]}:${m[3]}.${frac}`;
@@ -62,10 +88,11 @@
       if (!/^dialogue\s*:/i.test(line) || !fields) continue;
       const parts = line.slice(line.indexOf(':') + 1).split(',');
       const textIdx = fields.indexOf('text');
+      if (textIdx < 0) continue;
       const body = parts.slice(textIdx).join(',');
       const start = assTime(parts[fields.indexOf('start')] || ''), end = assTime(parts[fields.indexOf('end')] || '');
       if (!start || !end || /\{[^}]*\\p[1-9]/.test(body)) continue; // skip vector drawings
-      const clean = body.replace(/\{[^}]*\}/g, '').replace(/\\[Nn]/g, '\n').replace(/\\h/g, ' ').trim();
+      const clean = cueText(body.replace(/\{[^}]*\}/g, '').replace(/\\[Nn]/g, '\n').replace(/\\h/g, ' '));
       if (clean) out.push({ start, end, text: clean });
     }
     out.sort((a, b) => a.start.localeCompare(b.start));
@@ -74,9 +101,11 @@
   // YouTube .sbv: "0:00:01.000,0:00:04.000" followed by text lines.
   const sbvToVtt = (text) => 'WEBVTT\n\n' + text.replace(/\r/g, '').trim().split(/\n{2,}/).map((block) => {
     const [times, ...lines] = block.split('\n');
-    const [a, b] = times.split(',');
-    return `${assTime(a) || a} --> ${assTime(b) || b}\n${lines.join('\n')}`;
-  }).join('\n\n');
+    const [a, b] = String(times || '').split(',');
+    const start = stamp(a), end = stamp(b);
+    const body = cueText(lines.join('\n'));
+    return start && end && body ? `${start} --> ${end}\n${body}` : ''; // anything that isn't a timed block is skipped
+  }).filter(Boolean).join('\n\n');
 
   function toVtt(text, name) {
     const t = text.replace(/^\uFEFF/, '');
@@ -97,23 +126,28 @@
   }
   const CANDIDATES = ['windows-1252', 'windows-1251', 'windows-1256', 'windows-1253', 'windows-1255', 'windows-1254',
     'windows-1250', 'windows-874', 'windows-1258', 'gbk', 'big5', 'shift_jis', 'euc-kr'];
-  const SCRIPTS = [['Cyrillic', /\p{Script=Cyrillic}/u], ['Arabic', /\p{Script=Arabic}/u], ['Greek', /\p{Script=Greek}/u],
-    ['Hebrew', /\p{Script=Hebrew}/u], ['Thai', /\p{Script=Thai}/u], ['Hangul', /\p{Script=Hangul}/u],
-    ['Japanese', /[\p{Script=Hiragana}\p{Script=Katakana}]/u], ['Han', /\p{Script=Han}/u], ['Latin', /\p{Script=Latin}/u]];
-  const COMMON = Object.fromEntries(Object.entries({
-    Cyrillic: 'оеаинтсрвлкмдпу',
-    Greek: 'αοετινσκρπυμλη',
-    Arabic: 'اليمونهرتبعدفة',
-    Hebrew: 'יוהלמארתבנשעכ',
-    Thai: 'านรอกเงมยลดวท',
-    Han: '的一是不了人我在有他这中大来上国个到说们为子和你地出道也时年得就那要下以生会自着去之过家学对可她里后小么心多天而能好都然没日于起还发成事只作当想看文无开手十用主行方又如前所本见经头面公同三已老从动两长知民样现分将外但身些与高意进把法此实回二理点月明其种声全工己话儿者向情部正名定女问力机给等几很最间新什打便位因重被走电四第门相次东海口使教西再平真听世气信北少关并内加化由却代产入先山五太水万市眼体别处总才场师书比住员九笑性通目报立马命张活难神数件安表原车白应路期叫死常提感金何更反合放做系计或司利受光王果亲界及今京务制解各任至清物台象记边共风战这們個來說國為時對會過還後裡麼點開現當經學發無樣與進實種兩長問頭見電話字幕你好世界',
-    Japanese: 'のにはをたがでてとしれさいうかるすなこんっくまもよりらあおけ',
-    Hangul: '이다는의에하고가을지서요니습한기로사도시대리자를해인게어정아수나구일그있없세안막입',
-    Latin: 'éèàçêâôîûùëïüöäßñáíóúãõåøæœłśćźżęąčšžřěůőűğışţăđ',
-  }).map(([k, v]) => [k, new Set(v)]));
+  // The detection tables are only built when a non-Unicode subtitle file actually turns up.
+  let SCRIPTS = null, COMMON = null;
+  function buildTables() {
+    SCRIPTS = [['Cyrillic', /\p{Script=Cyrillic}/u], ['Arabic', /\p{Script=Arabic}/u], ['Greek', /\p{Script=Greek}/u],
+      ['Hebrew', /\p{Script=Hebrew}/u], ['Thai', /\p{Script=Thai}/u], ['Hangul', /\p{Script=Hangul}/u],
+      ['Japanese', /[\p{Script=Hiragana}\p{Script=Katakana}]/u], ['Han', /\p{Script=Han}/u], ['Latin', /\p{Script=Latin}/u]];
+    COMMON = Object.fromEntries(Object.entries({
+      Cyrillic: 'оеаинтсрвлкмдпу',
+      Greek: 'αοετινσκρπυμλη',
+      Arabic: 'اليمونهرتبعدفة',
+      Hebrew: 'יוהלמארתבנשעכ',
+      Thai: 'านรอกเงมยลดวท',
+      Han: '的一是不了人我在有他这中大来上国个到说们为子和你地出道也时年得就那要下以生会自着去之过家学对可她里后小么心多天而能好都然没日于起还发成事只作当想看文无开手十用主行方又如前所本见经头面公同三已老从动两长知民样现分将外但身些与高意进把法此实回二理点月明其种声全工己话儿者向情部正名定女问力机给等几很最间新什打便位因重被走电四第门相次东海口使教西再平真听世气信北少关并内加化由却代产入先山五太水万市眼体别处总才场师书比住员九笑性通目报立马命张活难神数件安表原车白应路期叫死常提感金何更反合放做系计或司利受光王果亲界及今京务制解各任至清物台象记边共风战这們個來說國為時對會過還後裡麼點開現當經學發無樣與進實種兩長問頭見電話字幕你好世界',
+      Japanese: 'のにはをたがでてとしれさいうかるすなこんっくまもよりらあおけ',
+      Hangul: '이다는의에하고가을지서요니습한기로사도시대리자를해인게어정아수나구일그있없세안막입',
+      Latin: 'éèàçêâôîûùëïüöäßñáíóúãõåøæœłśćźżęąčšžřěůőűğışţăđ',
+    }).map(([k, v]) => [k, new Set(v)]));
+  }
   // How believable is this decoding? Wrong encodings give replacement characters, mixed scripts,
   // stray symbols, or (for Cyrillic/Greek) far too many capital letters.
   function plausibility(text) {
+    if (!SCRIPTS) buildTables();
     const sample = text.slice(0, 20000);
     const bad = (sample.match(/\uFFFD/g) || []).length;
     const letters = sample.match(/\p{L}/gu) || [];
@@ -167,7 +201,12 @@
   const sources = new WeakMap(); // <track> -> original File, so it can be re-decoded
   async function loadFile(file, replace) {
     if (!Nova.current()) { osd('Open a video first, then add subtitles'); return; }
-    const text = toVtt(decode(await file.arrayBuffer(), ui.subEncoding.value), file.name);
+    let text;
+    try { text = toVtt(decode(await file.arrayBuffer(), ui.subEncoding.value), file.name); } catch (err) {
+      console.warn('[Nova] subtitle file could not be read', err);
+      osd('Could not read that subtitle file', 2500);
+      return;
+    }
     if (!/-->/.test(text)) { osd('No subtitles found in that file'); return; }
     const guessed = lastGuess; lastGuess = null;
     if (replace) { const i = ours.indexOf(replace); if (i >= 0) ours.splice(i, 1); if (active === replace.track) select(null); URL.revokeObjectURL(replace.src); replace.remove(); }
@@ -267,11 +306,19 @@
   const defaults = { size: 100, color: '#ffffff', bg: 0.65, font: 'system-ui, sans-serif', shadow: true };
   let style = { ...defaults, ...store.get('subStyle', {}) };
 
+  // Size follows the video's height (like TV subtitles), scaled by the user's setting.
+  // Runs whenever the player is resized, so it only writes when the result changes.
+  let playerHeight = 0, shownSize = '', shownIdleBottom = '';
+  function applySize() {
+    const size = Math.max(12, Math.round((Math.round(playerHeight) || 360) * 0.042 * style.size / 100)) + 'px';
+    if (size !== shownSize) { shownSize = size; overlay.style.setProperty('--sub-size', size); }
+    // Where the text rests once the controls have faded out: 5% of the player's height (see .sub-overlay in style.css).
+    const idleBottom = ((playerHeight || 360) * 0.05).toFixed(2) + 'px';
+    if (idleBottom !== shownIdleBottom) { shownIdleBottom = idleBottom; overlay.style.setProperty('--sub-idle-bottom', idleBottom); }
+  }
   function applyStyle() {
-    // Size follows the video's height (like TV subtitles), scaled by the user's setting.
-    const px = Math.max(12, Math.round((player.clientHeight || 360) * 0.042 * style.size / 100));
+    applySize();
     const s = overlay.style;
-    s.setProperty('--sub-size', px + 'px');
     s.setProperty('--sub-color', style.color);
     s.setProperty('--sub-bg', `rgba(0,0,0,${style.bg})`);
     s.setProperty('--sub-font', style.font);
@@ -298,7 +345,11 @@
     osd('Subtitle style reset');
   });
 
-  new ResizeObserver(applyStyle).observe(player);
+  // The observer reports the player's height after layout, so reading it never forces an extra layout pass.
+  new ResizeObserver((entries) => {
+    playerHeight = entries[entries.length - 1].contentRect.height;
+    applySize();
+  }).observe(player);
   applyStyle();
   updateOffsetUI();
 })();

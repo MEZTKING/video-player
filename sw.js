@@ -1,5 +1,5 @@
 /* NovaPlayer service worker: caches the app so it opens offline. Videos themselves are never cached. */
-const VERSION = '3.1.0'; // updated by tools/release.mjs; a new value makes browsers install the new version
+const VERSION = '3.2.0'; // updated by tools/release.mjs; a new value makes browsers install the new version
 const CACHE = 'novaplayer-app-' + VERSION;
 const LIB_CACHE = 'novaplayer-libs'; // pinned libraries + converter: kept across updates (no 32 MB re-download)
 const SHELL = [
@@ -20,13 +20,15 @@ const LIBS = [
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  // 'reload' skips the browser's HTTP cache, so a new version never installs stale files.
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
   e.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE && k !== LIB_CACHE).map((k) => caches.delete(k))))
+      // Only NovaPlayer's own older app caches: other apps on the same site keep theirs.
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith('novaplayer-app-') && k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
@@ -36,6 +38,33 @@ self.addEventListener('message', (e) => {
   if (e.data?.type === 'SKIP_WAITING') self.skipWaiting();
   if (e.data?.type === 'GET_VERSION') e.source?.postMessage({ type: 'VERSION', version: VERSION });
 });
+
+// Videos, audio, stream segments and subtitles are never kept, wherever they are served from.
+const MEDIA = /\.(mp4|m4v|m4s|m4a|webm|mkv|mov|avi|wmv|flv|ts|m2ts|mpg|mpeg|3gp|ogv|mp3|aac|ac3|flac|wav|ogg|opus|m3u8|mpd|srt|vtt|ass|ssa|sbv)$/i;
+const isMedia = (url, res) => MEDIA.test(url.pathname) || /^(video|audio)\//.test(res.headers.get('content-type') || '');
+
+// Only the app itself is kept for offline use: the page and the files listed in SHELL.
+const SHELL_URLS = new Set(SHELL.map((u) => new URL(u, self.registration.scope).href));
+const isShell = (req, url) => req.mode === 'navigate' || SHELL_URLS.has(url.origin + url.pathname);
+
+let appCache = null, libCache = null;
+const openApp = () => appCache || (appCache = caches.open(CACHE));
+const openLibs = () => libCache || (libCache = caches.open(LIB_CACHE));
+
+// Same file as the saved copy? Then there is nothing to write (most page loads change nothing).
+const unchanged = (old, res) => {
+  const tag = res.headers.get('etag'), mod = res.headers.get('last-modified');
+  return !!(tag || mod) && tag === old.headers.get('etag') && mod === old.headers.get('last-modified') &&
+    res.headers.get('content-length') === old.headers.get('content-length');
+};
+async function remember(req, copy) {
+  try {
+    const cache = await openApp();
+    const old = await cache.match(req);
+    if (old && unchanged(old, copy)) { if (copy.body) copy.body.cancel().catch(() => {}); return; }
+    await cache.put(req, copy);
+  } catch { /* storage full or unavailable: the app still works online */ }
+}
 
 self.addEventListener('fetch', (e) => {
   const req = e.request;
@@ -49,23 +78,28 @@ self.addEventListener('fetch', (e) => {
   // Pinned libraries: cache first, since their URLs never change.
   e.respondWith((async () => {
     if (!sameOrigin) {
-      const libs = await caches.open(LIB_CACHE);
+      const libs = await openLibs();
       const hit = await libs.match(req);
       if (hit) return hit;
       const res = await fetch(req);
-      if (res.ok) libs.put(req, res.clone());
+      if (res.ok) e.waitUntil(libs.put(req, res.clone()).catch(() => {}));
       return res;
     }
-    const cache = await caches.open(CACHE);
     try {
       // Revalidate with the server so a new release is picked up immediately, not after the HTTP cache expires.
       const res = req.mode === 'navigate'
         ? await fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' })
         : await fetch(req, { cache: 'no-cache' });
-      if (res.ok && !/\.(mp4|webm|mkv|mov|m4v|mp3)$/i.test(url.pathname)) cache.put(req, res.clone());
+      // The page gets its answer straight away; the saved copy is refreshed afterwards, and only if it changed.
+      if (res.ok && isShell(req, url) && !isMedia(url, res)) e.waitUntil(remember(req, res.clone()));
       return res;
-    } catch {
-      return (await cache.match(req, { ignoreSearch: true })) || (await cache.match('index.html'));
+    } catch (err) {
+      const cache = await openApp();
+      const hit = await cache.match(req, { ignoreSearch: true });
+      if (hit) return hit;
+      // Offline, the page itself falls back to the app; any other missing file is simply a failed request.
+      if (req.mode === 'navigate') { const page = await cache.match('index.html'); if (page) return page; }
+      throw err;
     }
   })());
 });

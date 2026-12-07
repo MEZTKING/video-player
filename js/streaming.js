@@ -11,6 +11,7 @@
   const loadScript = (src) => loaded[src] ||= new Promise((res, rej) => {
     const s = document.createElement('script');
     s.src = src;
+    s.crossOrigin = 'anonymous'; // a readable (CORS) response, so the offline cache can keep it
     s.onload = res;
     s.onerror = () => { delete loaded[src]; rej(new Error('Failed to load ' + src)); };
     document.head.appendChild(s);
@@ -43,7 +44,8 @@
     ui.qualityRow.hidden = levels.length < 2;
   }
 
-  Nova.sourceHandlers.push(async (item, el) => {
+  // isCurrent() turns false as soon as another video is opened (or this one closed) while we wait for a library.
+  Nova.sourceHandlers.push(async (item, el, isCurrent = () => true) => {
     if (item.type !== 'url') return false;
     const kind = item.stream || detect(item.src);
     if (!kind) return false;
@@ -53,35 +55,37 @@
       // Safari plays HLS natively.
       if (el.canPlayType('application/vnd.apple.mpegurl') && !window.MediaSource) { el.src = item.src; return true; }
       await loadScript(LIBS.hls);
+      if (!isCurrent()) return false;
       if (!window.Hls?.isSupported()) { el.src = item.src; return true; }
-      hls = new window.Hls({ enableWorker: true });
-      hls.on(window.Hls.Events.MANIFEST_PARSED, (_, data) => {
+      const h = hls = new window.Hls({ enableWorker: true });
+      h.on(window.Hls.Events.MANIFEST_PARSED, (_, data) => {
         const levels = data.levels.map((l) => ({ height: l.height, bitrate: l.bitrate }));
-        fillQualities(levels, (i) => { hls.currentLevel = i; });
+        fillQualities(levels, (i) => { h.currentLevel = i; });
       });
-      hls.on(window.Hls.Events.ERROR, (_, data) => {
+      h.on(window.Hls.Events.ERROR, (_, data) => {
         if (!data.fatal) return;
-        if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) { osd('Stream network error — retrying…', 2000); hls.startLoad(); }
-        else if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
-        else { osd('Stream failed to play', 2500); destroy(); }
+        if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) { osd('Stream network error — retrying…', 2000); h.startLoad(); }
+        else if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) h.recoverMediaError();
+        else if (hls === h) { osd('Stream failed to play', 2500); destroy(); }
       });
-      hls.loadSource(item.src);
-      hls.attachMedia(el);
+      h.loadSource(item.src);
+      h.attachMedia(el);
       return true;
     }
 
     if (kind === 'dash') {
       await loadScript(LIBS.dash);
-      dash = window.dashjs.MediaPlayer().create();
-      dash.initialize(el, item.src, false);
-      dash.on(window.dashjs.MediaPlayer.events.STREAM_INITIALIZED, () => {
-        const levels = dash.getBitrateInfoListFor('video') || [];
+      if (!isCurrent()) return false;
+      const d = dash = window.dashjs.MediaPlayer().create();
+      d.initialize(el, item.src, false);
+      d.on(window.dashjs.MediaPlayer.events.STREAM_INITIALIZED, () => {
+        const levels = d.getBitrateInfoListFor('video') || [];
         fillQualities(levels.map((l) => ({ height: l.height, bitrate: l.bitrate })), (i) => {
-          dash.updateSettings({ streaming: { abr: { autoSwitchBitrate: { video: i < 0 } } } });
-          if (i >= 0) dash.setQualityFor('video', i);
+          d.updateSettings({ streaming: { abr: { autoSwitchBitrate: { video: i < 0 } } } });
+          if (i >= 0) d.setQualityFor('video', i);
         });
       });
-      dash.on(window.dashjs.MediaPlayer.events.ERROR, () => osd('Stream failed to play', 2500));
+      d.on(window.dashjs.MediaPlayer.events.ERROR, () => osd('Stream failed to play', 2500));
       return true;
     }
     return false;

@@ -13,6 +13,18 @@
   <script>
     // Browsers older than ~2021 can't run NovaPlayer: tell the visitor instead of showing a broken page.
     (function () { try { new Function('var a = {}; a.b ??= 1; a?.c; class X { #p = 1 }'); } catch (e) { document.documentElement.className += ' too-old'; } })();
+    // Use the saved theme and accent colour from the very first paint (js/theme.js takes over once it has loaded),
+    // so the page is not drawn dark first and then restyled.
+    (function () {
+      try {
+        var root = document.documentElement;
+        var theme = JSON.parse(localStorage.getItem('nova:theme') || '"dark"');
+        if (theme === 'auto') theme = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+        if (theme === 'light' || theme === 'dark') root.setAttribute('data-theme', theme);
+        var accent = JSON.parse(localStorage.getItem('nova:accent') || 'null');
+        if (/^#[0-9a-f]{6}$/i.test(accent)) root.style.setProperty('--accent', accent);
+      } catch (e) { /* storage blocked: defaults apply */ }
+    })();
   </script>
 </head>
 <body>
@@ -267,7 +279,7 @@
           <label class="check"><input id="nightMode" type="checkbox" /> Night mode (even out loud &amp; quiet parts)</label>
           <label class="check"><input id="monoMode" type="checkbox" /> Mono</label>
           <button id="audioReset" class="wide">Reset audio</button>
-          <p class="muted small">Audio effects work on local files. Web URLs need the server to allow it (CORS), otherwise they go silent — reset audio to fix.</p>
+          <p class="muted small">Audio effects work on local files. For web links they stay off unless the video comes from this site, because most websites don’t allow it (CORS).</p>
         </div>
       </section>
 

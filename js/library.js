@@ -99,8 +99,9 @@
   /* ---------- import / export ---------- */
   const stamp = () => new Date().toISOString().slice(0, 10);
   ui.exportJsonBtn.addEventListener('click', () => {
-    const items = Nova.playlist.map(({ name, src, type, stream, duration }) =>
-      ({ name, type, stream, duration: isFinite(duration) ? duration : undefined, src: type === 'url' ? src : undefined }));
+    // A converted item plays from a temporary address: export the link it came from.
+    const items = Nova.playlist.map(({ name, src, originalSrc, type, stream, duration }) =>
+      ({ name, type, stream, duration: isFinite(duration) ? duration : undefined, src: type === 'url' ? (originalSrc || src) : undefined }));
     if (!items.length) { osd('Playlist is empty'); return; }
     download(new Blob([JSON.stringify({ app: 'NovaPlayer', version: 2, items }, null, 2)], { type: 'application/json' }), `playlist-${stamp()}.json`);
     osd('Playlist exported');
@@ -110,7 +111,7 @@
     const lines = ['#EXTM3U'];
     for (const it of Nova.playlist) {
       lines.push(`#EXTINF:${isFinite(it.duration) ? Math.round(it.duration) : -1},${it.name}`);
-      lines.push(it.type === 'url' ? it.src : it.name);
+      lines.push(it.type === 'url' ? (it.originalSrc || it.src) : it.name);
     }
     download(new Blob([lines.join('\n') + '\n'], { type: 'audio/x-mpegurl' }), `playlist-${stamp()}.m3u`);
     osd('Playlist exported' + (Nova.playlist.some((i) => i.type === 'file') ? ' (local files listed by name)' : ''));
@@ -129,8 +130,10 @@
       if (/^\s*[{[]/.test(text)) {
         const data = JSON.parse(text);
         for (const it of (Array.isArray(data) ? data : data.items || [])) {
-          const src = typeof it === 'string' ? it : it.src;
-          if (src && isUrl(src)) entries.push({ src, name: it.name });
+          const src = typeof it === 'string' ? it : it && typeof it === 'object' ? it.src : null;
+          if (typeof src !== 'string') { if (it && typeof it === 'object') localNames++; continue; }
+          const name = it.name === undefined || it.name === null || typeof it.name === 'object' ? undefined : String(it.name).slice(0, 300);
+          if (isUrl(src)) entries.push({ src, name: name || undefined });
           else localNames++;
         }
       } else {
